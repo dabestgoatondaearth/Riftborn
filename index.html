@@ -8,7 +8,7 @@
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 </head>
 <body>
-<div id="info">Riftborn v1.8 is a VR game: open it in a Quest headset. Friends type the same room code, press Join, then ENTER VR.<br>
+<div id="info">Riftborn v2.0 is a VR game: open it in a Quest headset. Friends type the same room code, press Join, then ENTER VR.<br>
 <input id="code" maxlength="20" placeholder="room code"> <button id="join">Join</button> <span id="status">Playing solo</span></div>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script type="module">
@@ -16,6 +16,7 @@ import * as THREE from 'three';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {VRButton} from 'three/addons/webxr/VRButton.js';
 
+const UP=new THREE.Vector3(0,1,0);
 const renderer = new THREE.WebGLRenderer({antialias:true});
 renderer.setSize(innerWidth, innerHeight);
 renderer.xr.enabled = true;
@@ -50,15 +51,17 @@ function areaAt(x,z){
 }
 // Land: a green mountain top in the middle, a rocky rim, and trails down to the other zones
 const HUTS=Array.from({length:8},(_,i)=>{ const a=(i+.5)*Math.PI/4; return {x:Math.cos(a)*44,z:Math.sin(a)*44}; });
+const HATCH={x:0,z:-32}, HOLE=3.6, fromHatch=(x,z)=>Math.hypot(x-HATCH.x,z-HATCH.z);
 const ease=k=>{ k=Math.min(1,Math.max(0,k)); return k*k*(3-2*k); };
 const onTrail=(x,z)=>(Math.abs(z)<4 && Math.abs(x)>50 && Math.abs(x)<84) || (Math.abs(x)<4 && Math.abs(z)>50 && Math.abs(z)<84);
 const nearHut=(x,z,d)=>HUTS.some(h=>Math.hypot(x-h.x,z-h.z)<d);
-const isSafe=(x,z)=>Math.hypot(x,z)<21 || nearHut(x,z,7);
-const blocked=(x,z)=>{ const r=Math.hypot(x,z); return r>57 && r<76 && !onTrail(x,z); };
+const isSafe=(x,z)=>Math.hypot(x,z)<21 || nearHut(x,z,7) || fromHatch(x,z)<13;
+const blocked=(x,z)=>{ const r=Math.hypot(x,z); return fromHatch(x,z)<HOLE || r>57 && r<76 && !onTrail(x,z); };
 function landAt(x,z){
   const r=Math.hypot(x,z), hills=Math.sin(x*.11)*Math.cos(z*.09)*1.5+Math.sin(x*.23+z*.19)*.6;
   let flat=ease((r-20)/8);
   for(const h of HUTS) flat*=ease((Math.hypot(x-h.x,z-h.z)-6)/5);
+  flat*=ease((fromHatch(x,z)-12)/5);
   if(onTrail(x,z)) return -8*ease((r-52)/30);
   if(r<54) return hills*flat;
   if(r<64) return hills*flat*(1-ease((r-54)/8))+7*ease((r-54)/10)+Math.sin(x*.7)*Math.sin(z*.6);
@@ -71,6 +74,13 @@ function landAt(x,z){
 // Terrain: a height grid that craters can dig into
 const SIZE=340, SEG=210, STEP=SIZE/SEG, N=SEG+1;
 const groundGeo=new THREE.PlaneGeometry(SIZE,SIZE,SEG,SEG); groundGeo.rotateX(-Math.PI/2);
+// cut the hatchery hole out of the ground (a stone rim hides the ragged edge)
+{ const p=groundGeo.attributes.position, ix=groundGeo.index.array, kept=[];
+  for(let i=0;i<ix.length;i+=3){
+    const x=(p.getX(ix[i])+p.getX(ix[i+1])+p.getX(ix[i+2]))/3, z=(p.getZ(ix[i])+p.getZ(ix[i+1])+p.getZ(ix[i+2]))/3;
+    if(fromHatch(x,z)>HOLE+.3) kept.push(ix[i],ix[i+1],ix[i+2]);
+  }
+  groundGeo.setIndex(kept); }
 const gp=groundGeo.attributes.position, baseColors=new Float32Array(gp.count*3), land=new Float32Array(gp.count);
 for(let i=0;i<gp.count;i++){ land[i]=landAt(gp.getX(i),gp.getZ(i)); gp.setY(i,land[i]); }
 groundGeo.computeVertexNormals();
@@ -185,7 +195,7 @@ for(let i=0;i<950;i++){
 const dummyObj=new THREE.Object3D();
 function instances(geo,material,list){
   // keep trails, the city and hut yards clear
-  list=list.filter(([x,z])=>{ const r=Math.hypot(x,z); return r>19 && !nearHut(x,z,5) && !((Math.abs(x)<4.5 && Math.abs(z)>45 && Math.abs(z)<88)||(Math.abs(z)<4.5 && Math.abs(x)>45 && Math.abs(x)<88)); });
+  list=list.filter(([x,z])=>{ const r=Math.hypot(x,z); return r>19 && !nearHut(x,z,5) && fromHatch(x,z)>14 && !((Math.abs(x)<4.5 && Math.abs(z)>45 && Math.abs(z)<88)||(Math.abs(z)<4.5 && Math.abs(x)>45 && Math.abs(x)<88)); });
   const m=new THREE.InstancedMesh(geo,material,list.length);
   list.forEach(([x,z,k],i)=>{
     dummyObj.position.set(x,0,z); dummyObj.rotation.set(0,Math.random()*6,0); dummyObj.scale.setScalar(k); dummyObj.updateMatrix();
@@ -240,20 +250,22 @@ const stars=[]; for(let i=0;i<300;i++){ const a=Math.random()*6.28, h=150+Math.r
 const starGeo=new THREE.BufferGeometry(); starGeo.setAttribute('position',new THREE.Float32BufferAttribute(stars,3));
 scene.add(new THREE.Points(starGeo,new THREE.PointsMaterial({color:0xffffff,size:1.4,fog:false})));
 
-const VERSION='1.8', SAVE='riftborn-save'; // keep SAVE the same so progress survives updates
+const VERSION='2.0', SAVE='riftborn-save'; // keep SAVE the same so progress survives updates
 let level=1, xp=0, mana=100, hp=100, message='Train on the yellow dummies!', messageTime=6, wipeWait=0;
 const enemies=[], army=[], dummies=[], shots=[], dust=[];
 
-let riding=false;
+let seatOn=null; // set while you sit on a friend's dragon
 
 let coins=0, rifts=0, equipped=null, stowed=false, bossFails=0, saddle=null, hat=null, coat=null;
-const saddles=[], looks=[];
+const saddles=[], looks=[], tiers={}, unlocked={}, dragons={}, eggs=[];
 const owned=[], powers=[];
 try{ const d=JSON.parse(localStorage.getItem(SAVE)); if(d){ level=Number(d.level)||1; xp=Number(d.xp)||0; coins=Number(d.coins)||0;
   rifts=Number(d.rifts)||0; bossFails=Number(d.bossFails)||0; saddle=d.saddle||null; hat=d.hat||null; coat=d.coat||null;
-  if(Array.isArray(d.saddles)) saddles.push(...d.saddles); if(Array.isArray(d.looks)) looks.push(...d.looks);
-  if(Array.isArray(d.owned)) owned.push(...d.owned); if(Array.isArray(d.powers)) powers.push(...d.powers); equipped=d.equipped||null; } }catch(e){}
-function save(){ try{ localStorage.setItem(SAVE,JSON.stringify({level,xp,coins,owned,powers,equipped,rifts,bossFails,saddle,saddles,hat,coat,looks})); }catch(e){} }
+  if(Array.isArray(d.saddles)) saddles.push(...d.saddles); Object.assign(tiers,d.tiers); Object.assign(unlocked,d.unlocked); if(Array.isArray(d.looks)) looks.push(...d.looks);
+  if(Array.isArray(d.owned)) owned.push(...d.owned); if(Array.isArray(d.powers)) powers.push(...d.powers); equipped=d.equipped||null;
+  if(d.dragons) Object.assign(dragons,d.dragons); else for(const k of saddles) dragons[k]={xp:0}; // older saves keep their rides
+  if(Array.isArray(d.eggs)) eggs.push(...d.eggs); } }catch(e){}
+function save(){ try{ localStorage.setItem(SAVE,JSON.stringify({level,xp,coins,owned,powers,equipped,rifts,bossFails,saddle,saddles,tiers,unlocked,dragons,eggs:eggs.map(({key,ready,x,z,carried})=>({key,ready,x,z,carried})),hat,coat,looks})); }catch(e){} }
 const base=new THREE.Group(); scene.add(base);
 // Store: touch an item with your right hand and pull the trigger
 const ITEMS={
@@ -368,7 +380,7 @@ function reshape(){
       if(d<1){ y=Math.min(y,-(c.depth||7)*(1-d*d*d)); dark=Math.min(dark,.12+.5*d); }
       else if(d<1.3){ y+=Math.sin((d-1)/.3*Math.PI)*1.1; dark=Math.min(dark,.65); }
     }
-    const keep=nearHut(x,z,7)?0:Math.min(1,Math.max(0,(Math.hypot(x,z)-19)/4)); // the city and huts cannot be dug up
+    const keep=nearHut(x,z,7)||fromHatch(x,z)<13?0:Math.min(1,Math.max(0,(Math.hypot(x,z)-19)/4)); // the city and huts cannot be dug up
     gp.setY(i,land[i]+y*keep);
     if(keep>0 && dark<1){
       const dirt=new THREE.Color(0x4a2c18).multiplyScalar(dark*(1+Math.random()*.5)), t=dark<.64?.95:.6;
@@ -457,7 +469,10 @@ function bossReward(e){
   if(left.length && (Math.random()<.15 || bossFails>=7)){
     const p=left[Math.random()*left.length|0]; powers.push(p); bossFails=0; text='RARE POWER! '+POWERS[p]+' (right stick click changes power)';
   } else bossFails++;
-  if(!saddles.includes(e.boss) && Math.random()<.12){ saddles.push(e.boss); saddle=e.boss; text=(text.startsWith('RARE')?'RARE POWER + ':'')+`LEGENDARY DROP! ${DRAGONS[e.boss].name} saddle. Click the left stick to fly`; }
+  if(!dragons[e.boss] && !eggs.some(g=>g.key===e.boss) && Math.random()<.12){
+    addEgg({key:e.boss,ready:false,x:e.mesh.position.x,z:e.mesh.position.z});
+    text=`A ${DRAGONS[e.boss].name.replace(' Dragon','')} egg dropped! Grab it with grip`;
+  }
   say(text); messageTime=9;
   save();
 }
@@ -603,13 +618,20 @@ function receive(m){
     if(!o){ o=others[m.id]={body:avatar(0x8a4a1f),army:new Map()}; say('A rival arrived!'); }
     o.seen=performance.now(); dress(o.body,m.hat,m.coat);
     const key=Object.hasOwn(DRAGONS,m.drag)?m.drag:null;
-    if(o.key!==key){ if(o.dragon) o.dragon.removeFromParent(); o.dragon=key?makeDragon(key):null; o.key=key; }
-    if(o.dragon){ o.dragon.position.set(m.x,(m.y||0)-.3,m.z); o.dragon.rotation.y=m.ry+Math.PI; o.dragon.wings.forEach((w,i)=>{ const a=Number(m.wa?.[i])||0; w.rotation.z=(i?1:-1)*Math.max(-.75,Math.min(1.4,a)); }); } animateFace(o.body,!!m.talk); o.body.position.set(m.x,m.y||0,m.z); o.body.rotation.y=m.ry;
+    const seats=[1,2,4].includes(m.seats)?m.seats:1, tag=key&&key+seats, spot=new THREE.Vector3(m.x,(m.y||0)-.3,m.z);
+    const fresh=o.key!==tag;
+    if(fresh){ if(o.dragon) o.dragon.removeFromParent(); o.dragon=key?makeDragon(key,seats):null; o.key=tag; }
+    o.seats=seats; o.air=!!m.air; o.ride=m.ride && typeof m.ride.id==='string' && [1,2,3].includes(m.ride.seat)?m.ride:null;
+    if(o.dragon){
+      o.dvel=fresh?new THREE.Vector3():spot.clone().sub(o.dpos).multiplyScalar(10).clampLength(0,30); o.dpos=spot; if(fresh) o.dragon.position.copy(spot);
+      o.dragon.rotation.y=Number(m.dy)||0; o.dragon.wings.forEach((w,i)=>{ const a=Number(m.wa?.[i])||0; w.rotation.z=(i?1:-1)*Math.max(-.75,Math.min(1.4,a)); });
+    } animateFace(o.body,!!m.talk); o.body.position.set(m.x,m.y||0,m.z); o.body.rotation.y=m.ry;
     const live=new Set();
     for(const [uid,x,z,size] of m.army.slice(0,12)){
       live.add(uid);
       let u=o.army.get(uid);
       if(!u){ u={mesh:creature(0xc23cff,size,x,z)}; o.army.set(uid,u); }
+      if(frozen(u.mesh.position,m.id)) continue;
       pose(u.mesh,u.mesh.position.distanceTo(new THREE.Vector3(x,0,z))>.02,false); u.mesh.lookAt(x*2-u.mesh.position.x,0,z*2-u.mesh.position.z); u.mesh.position.set(x,heightAt(x,z),z);
     }
     for(const [uid,u] of o.army) if(!live.has(uid)){ burst(u.mesh.position,0xc23cff); scene.remove(u.mesh); o.army.delete(uid); }
@@ -627,6 +649,10 @@ function receive(m){
     for(const a of army) if(craterDist(line,a.mesh.position.x,a.mesh.position.z)<8) a.hp=0;
     const me=camera.getWorldPosition(new THREE.Vector3());
     if(craterDist(line,me.x,me.z)<8){ hp-=50; lastKiller=m.id; lastKilled=performance.now(); say('A rival Rift Punched you!'); }
+  }
+  if(m.type==='time' && Number.isFinite(m.x) && Number.isFinite(m.z)){
+    for(let i=domes.length-1;i>=0;i--) if(domes[i].owner===m.id) domes[i].t=99;
+    makeDome(m.x,m.z,m.id); say('A rival stopped time!');
   }
   if(m.type==='wipe'){
     const at=new THREE.Vector3(m.x,0,m.z); if(Number.isFinite(m.cx)&&Number.isFinite(m.cz)) makeCrater(m.cx,m.cz);
@@ -871,13 +897,14 @@ const DRAGONS={
   lava:{name:'Fire Dragon',body:0xb3240f,wing:0xff7a1a,breath:0xff6a10},
   swamp:{name:'Shadow Dragon',body:0x2a1446,wing:0x6b2fb0,breath:0xa64dff}
 };
-function makeDragon(key){
+function makeDragon(key,seats=1){
   const d=DRAGONS[key], g=new THREE.Group();
   const l=[piece(S(.6).scale(1,.75,1.9),d.body,0,0,0), piece(C(.24,.36,1.2,8),d.body,0,.25,-1.35,-1.15), piece(B(.45,.34,.7),d.body,0,.55,-2.1), piece(B(.32,.14,.45),d.body,0,.42,-2.55),
     piece(S(.07),0xffe14d,-.2,.66,-2.3), piece(S(.07),0xffe14d,.2,.66,-2.3), piece(new THREE.ConeGeometry(.07,.45,6),0xe8dcc0,-.16,.85,-1.95,.8), piece(new THREE.ConeGeometry(.07,.45,6),0xe8dcc0,.16,.85,-1.95,.8),
     piece(new THREE.ConeGeometry(.34,2.2,8),d.body,0,0,2,Math.PI/2), piece(B(.75,.12,.8),0x6b3b1c,0,.46,0), piece(B(.5,.18,.1),0x6b3b1c,0,.55,.4)];
   for(const x of [-.4,.4]) l.push(piece(C(.17,.11,.6,6),d.body,x,-.5,.7), piece(B(.24,.1,.4),d.body,x,-.8,.6));
   for(let i=0;i<6;i++) l.push(piece(new THREE.ConeGeometry(.08,.25,4),d.wing,0,.45-i*.04,.8+i*.4));
+  for(let n=1;n<seats;n++) l.push(piece(B(.66,.12,.5),0x6b3b1c,0,.46-n*.03,n*.7), piece(B(.48,.2,.08),0x6b3b1c,0,.57-n*.03,n*.7+.27), piece(B(.7,.05,.12),d.wing,0,.4-n*.03,n*.7));
   g.add(new THREE.Mesh(mergeGeometries(l),armorMat));
   g.wings=[-1,1].map(side=>{
     const shape=new THREE.Shape(); shape.moveTo(0,0); shape.lineTo(1.4,.7); shape.lineTo(2.9,.2); shape.lineTo(2.2,-.35); shape.lineTo(1.7,-.2); shape.lineTo(1.2,-.85); shape.lineTo(.7,-.5); shape.lineTo(0,-.7);
@@ -890,15 +917,49 @@ function makeDragon(key){
   scene.add(g); return g;
 }
 const flap=(g,fast)=>{ for(const w of g.wings) w.rotation.z=w.side*(.25+Math.sin(performance.now()/(fast?160:420))*.45); };
-let dragon=null, dragonKey=null, flying2=false, breathTime=0;
-function dismount(){ flying2=false; grounded=true; for(const k of handles) k.bar.visible=k.rod.visible=false; rig.position.y=heightAt(...headXZ()); if(dragon){ const [x,z]=headXZ(); dragon.position.set(x+2.5,heightAt(x+2.5,z)+1,z); } say('Landed'); }
+let dragon=null, dragonKey=null, dragonSeats=0, flying2=false, breathTime=0;
+function dismount(){ flying2=false; grounded=true; for(const k of handles) k.bar.visible=k.rod.visible=false; rig.position.y=heightAt(...headXZ()); if(dragon){ const [x,z]=headXZ(); dragon.position.set(x+5,heightAt(x+5,z)+1,z); } say('Landed'); }
 const headXZ=()=>{ const p=camera.getWorldPosition(new THREE.Vector3()); return [p.x,p.z]; };
+function hopOff(text){ seatOn=null; vel.set(0,0,0); rig.position.y=heightAt(...headXZ()); say(text||'You hopped off'); }
 function toggleDragon(){
+  if(seatOn) return hopOff();
   if(flying2) return dismount();
-  if(!saddles.includes(saddle)) return say('No saddle yet. Bosses sometimes drop one!');
-  if(dragonKey!==saddle){ if(dragon) dragon.removeFromParent(); dragon=makeDragon(saddle); dragonKey=saddle; }
-  flying2=true; riding=false; vel.set(0,0,0); air.set(0,0,0); grounded=true; wingPrev={}; rig.position.y=heightAt(...headXZ())+PERCH; say(`${DRAGONS[saddle].name}: flap both arms to take off, T-pose to glide`); messageTime=8;
+  const [x,z]=headXZ();
+  // a friend's dragon with a free passenger seat wins over calling your own
+  for(const [id,o] of Object.entries(others)){
+    if(!o.dragon || o.seats<2 || Math.hypot(o.dragon.position.x-x,o.dragon.position.z-z)>6) continue;
+    const taken=Object.values(others).filter(p=>p.ride?.id===id).map(p=>p.ride.seat);
+    for(let n=1;n<o.seats;n++) if(!taken.includes(n)){ seatOn={id,seat:n}; vel.set(0,0,0); return say('Riding along! Left stick click to hop off'); }
+    return say('That dragon is full');
+  }
+  if(!(saddles.includes(saddle)&&dragons[saddle])) saddle=saddles.find(k=>dragons[k])||saddle;
+  if(!saddles.includes(saddle)) return say('No saddle yet. Buy one at the saddle tree in the city!');
+  if(!dragons[saddle]) return say(`Your saddle needs a ${DRAGONS[saddle].name}. Beat the ${areaNames[saddle]} boss for its egg`);
+  const seats=SEATS[tierOf(saddle)-1];
+  if(dragonKey!==saddle || dragonSeats!==seats){ if(dragon) dragon.removeFromParent(); dragon=makeDragon(saddle,seats); dragonKey=saddle; dragonSeats=seats; }
+  flying2=true; vel.set(0,0,0); air.set(0,0,0); grounded=true; wingPrev={}; rig.position.y=heightAt(...headXZ())+PERCH; say(`${DRAGONS[saddle].name}: flap both arms to take off, T-pose to glide`); messageTime=8;
 }
+// Friends' dragons glide smoothly, and their passengers stay in their seats
+const seatSpot=(d,n)=>{ d.updateMatrixWorld(true); return d.localToWorld(new THREE.Vector3(0,0,n*.7)); };
+function updateRiders(dt){
+  for(const o of Object.values(others)){
+    if(!o.dragon) continue;
+    const ahead=Math.min(.2,(performance.now()-o.seen)/1000);
+    o.dragon.position.lerp(o.dpos.clone().addScaledVector(o.dvel,ahead),Math.min(1,dt*12));
+  }
+  for(const o of Object.values(others)){
+    if(!o.ride) continue;
+    const d=o.ride.id===myId?(flying2&&dragon):others[o.ride.id]?.dragon;
+    if(d){ const p=seatSpot(d,o.ride.seat); o.body.position.set(p.x,d.position.y+.3,p.z); }
+  }
+  if(!seatOn) return;
+  const o=others[seatOn.id];
+  if(!o?.dragon || seatOn.seat>=o.seats) return hopOff('Your driver got off');
+  const p=seatSpot(o.dragon,seatOn.seat), [x,z]=headXZ();
+  rig.position.x+=p.x-x; rig.position.z+=p.z-z; rig.position.y=o.dragon.position.y+.3-seatOn.seat*.03;
+  rig.updateMatrixWorld(true);
+}
+
 // Flight: flap to climb, hold a T-pose to glide, tuck to dive, walk on your wings when landed
 const PERCH=.4, air=new THREE.Vector3();
 let grounded=true, wingPrev={}, wingAngles=[0,0];
@@ -975,30 +1036,121 @@ function fly(dt,L,R){
     breathTime=.12;
     const aim=camera.getWorldDirection(new THREE.Vector3()), mouth=dragon.position.clone().addScaledVector(f,2.7); mouth.y+=.45;
     for(let i=0;i<5;i++){ const m=box(.25,.25,.25,DRAGONS[dragonKey].breath,mouth.x,mouth.y,mouth.z); m.material=new THREE.MeshBasicMaterial({color:DRAGONS[dragonKey].breath}); dust.push({mesh:m,life:.7,v:aim.clone().multiplyScalar(17+Math.random()*6).add(new THREE.Vector3(Math.random()*5-2.5,Math.random()*5-2,Math.random()*5-2.5))}); }
-    for(let i=enemies.length-1;i>=0;i--){ const to=enemies[i].mesh.position.clone(); to.y+=1; to.sub(mouth); if(to.length()<18 && to.angleTo(aim)<.4) hurtEnemy(i,2); }
+    const lv=dragonLevel(dragonKey);
+    for(let i=enemies.length-1;i>=0;i--){ const e=enemies[i], to=e.mesh.position.clone(); to.y+=1; to.sub(mouth); if(to.length()<18+lv && to.angleTo(aim)<.4){ hurtEnemy(i,2*(1+.25*(lv-1))); if(!enemies.includes(e)) dragonKill(dragonKey,e.boss?5:1); } }
     tone(90,.15,'sawtooth',.12,0,50);
   }
 }
-const stable=stall('DRAGON SADDLES','left stick click to fly',-11,0,Math.PI/2,0x2b6cff);
+// Saddle tree: unlock a saddle once with rifts, then buy it with coins
+const TIERS=['Driver','Passenger','3 Passengers'], SEATS=[1,2,4];
+const SADDLE_COST={forest:[10,150],desert:[15,300],snow:[20,450],lava:[30,650],swamp:[40,1000]}; // [rifts, coins]
+const tierOf=k=>saddles.includes(k)?(tiers[k]||1):0;
+const priceOf=(k,n)=>SADDLE_COST[k].map(v=>Math.round(v*(1+n*.5)));
+const tree=new THREE.Group(); tree.position.set(-11,0,0); tree.rotation.y=Math.PI/2; scene.add(tree);
+box(2.85,1.9,.08,0x4a2f1c,0,1.07,-.1,tree); box(2.75,1.8,.02,0x2b1d12,0,1.07,-.05,tree);
+for(const x of [-1.47,1.47]) box(.1,2.2,.12,0x6b4423,x,1.1,-.1,tree);
+const treeSign=label('SADDLE TREE','touch + right trigger',1.1); treeSign.position.set(0,2.18,0); tree.add(treeSign);
+box(.2,.12,.04,0xd9a000,0,.2,0,tree);
+const nodes=[];
 Object.entries(DRAGONS).forEach(([key,d],i)=>{
-  const model=new THREE.Mesh(mergeGeometries([piece(B(.34,.08,.4),d.body,0,0,0), piece(B(.3,.14,.08),d.wing,0,.09,.16), piece(S(.05),d.breath,0,.1,-.16)]),armorMat);
-  button(stable,-1.4+i*.7,d.name.split(' ')[0],'dragon saddle',()=>{
-    if(!saddles.includes(key)) return say(`Locked. The ${areaNames[key]} boss sometimes drops this saddle.`);
-    saddle=key; if(flying2) dismount(); say(`${d.name} saddled! Click the left stick to fly`);
-  },model);
+  const x=(i-2)*.54;
+  const head=label(d.name.split(' ')[0],'dragon',.46); head.position.set(x,1.83,.02); tree.add(head);
+  let from=new THREE.Vector3(0,.22,-.02);
+  for(let n=0;n<3;n++){
+    const y=.55+n*.46, to=new THREE.Vector3(x,y,-.02);
+    const line=new THREE.Mesh(C(.012,.012,1,5),mat(d.wing)); between(line,from,to); tree.add(line); from=to;
+    const l=[];
+    for(let k=0;k<SEATS[n];k++){ const dx=(k-(SEATS[n]-1)/2)*.075; l.push(piece(B(.065,.04,.11),d.body,dx,0,0), piece(B(.055,.06,.025),d.wing,dx,.04,-.045), piece(S(.014),d.breath,dx,.03,.055)); }
+    const model=new THREE.Mesh(mergeGeometries(l),armorMat); model.position.set(x,y+.1,.07); model.rotation.x=.45; tree.add(model);
+    nodes.push({key,n,x,y,tag:null,text:''});
+  }
 });
+function paintTree(){
+  for(const o of nodes){
+    const [r,c]=priceOf(o.key,o.n), own=tierOf(o.key)>o.n;
+    const sub=own?(saddle===o.key&&tierOf(o.key)===o.n+1?'IN USE':'OWNED'):tierOf(o.key)<o.n?'locked':(unlocked[o.key]||0)>o.n?`buy ${c} coins`:`unlock ${r} rifts`;
+    if(sub===o.text) continue;
+    if(o.tag){ o.tag.removeFromParent(); o.tag.material.map.dispose(); o.tag.material.dispose(); o.tag.geometry.dispose(); }
+    o.text=sub; o.tag=label(TIERS[o.n],sub,.5); o.tag.position.set(o.x,o.y-.07,.06); tree.add(o.tag);
+  }
+}
+function useNode({key,n}){
+  const d=DRAGONS[key], [r,c]=priceOf(key,n), what=`${d.name} ${TIERS[n]} saddle`;
+  if(tierOf(key)>n){ saddle=key; if(flying2) dismount(); say(dragons[key]?`${d.name} saddled! Click the left stick to fly`:`Saddle ready. You still need to hatch a ${d.name}`); }
+  else if(tierOf(key)<n) say(`Buy the ${TIERS[n-1]} saddle first`);
+  else if((unlocked[key]||0)<=n){
+    if(rifts<r) return say(`Unlocking costs ${r} rifts. Bosses give rifts!`);
+    rifts-=r; unlocked[key]=n+1; sfx.level(); say(`Unlocked! Touch again to buy for ${c} coins`);
+  } else {
+    if(coins<c) return say(`${what} costs ${c} coins`);
+    coins-=c; if(!saddles.includes(key)) saddles.push(key); tiers[key]=n+1; saddle=key; if(flying2) dismount(); sfx.level(); say(dragons[key]?`Bought the ${what}! Click the left stick to fly`:`Bought the ${what}! Now hatch a ${d.name} to ride it`);
+  }
+  save(); paintTree();
+}
+function tryTree(tip){
+  tree.updateMatrixWorld(true);
+  const p=tree.worldToLocal(tip.clone());
+  if(Math.abs(p.z)>.35) return false;
+  const near=nodes.find(o=>Math.abs(p.x-o.x)<.26 && Math.abs(p.y-o.y)<.22);
+  if(!near) return false;
+  useNode(near); return true;
+}
+paintTree();
+
+
+// Dino index: left Y opens a board in front of you showing your dragons
+let dino=null;
+function closeIndex(){
+  if(!dino) return;
+  dino.traverse(o=>{ if(!o.geometry) return; o.geometry.dispose(); if(o.material!==armorMat){ o.material.map?.dispose(); if(o.material.map || o.material.side===THREE.DoubleSide) o.material.dispose(); } });
+  dino.removeFromParent(); dino=null;
+}
+function openIndex(){
+  closeIndex();
+  dino=new THREE.Group(); rig.add(dino);
+  const f=new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion); f.y=0; f.normalize();
+  dino.position.copy(camera.position).addScaledVector(f,.75); dino.position.y-=.2; dino.rotation.y=Math.atan2(-f.x,-f.z);
+  box(1.42,.64,.02,0x2b1d12,0,0,-.08,dino);
+  const title=label('DINO INDEX',`${Object.keys(dragons).length} of 5 hatched`,.5); title.position.set(0,.4,0); dino.add(title);
+  Object.entries(DRAGONS).forEach(([key,d],i)=>{
+    const x=(i-2)*.27, t=tierOf(key);
+    const have=dragons[key], egg=eggs.some(g=>g.key===key);
+    if(have){ const m=makeDragon(key,SEATS[t-1]||1); m.scale.setScalar(.042); m.position.set(x,.06,0); m.rotation.y=Math.PI*.75; dino.add(m); }
+    else { const q=label('?','',.22); q.position.set(x,.08,-.04); dino.add(q); }
+    const name=label(d.name.split(' ')[0],have?`Lv ${dragonLevel(key)} ${t?TIERS[t-1].replace('3 Passengers','4 seats'):'no saddle'}`:egg?'egg waiting':'not yet',.26); name.position.set(x,-.13,0); dino.add(name);
+    if(saddle===key&&t&&have){ const on=label('RIDING','selected',.22); on.position.set(x,-.25,0); dino.add(on); }
+  });
+}
+const toggleIndex=()=>{ if(dino) closeIndex(); else openIndex(); };
+function tryIndex(tip){
+  if(!dino) return false;
+  dino.updateMatrixWorld(true);
+  const p=dino.worldToLocal(tip.clone());
+  if(Math.abs(p.z)>.2 || Math.abs(p.x)>.68 || p.y<-.3 || p.y>.3) return false;
+  const [key,d]=Object.entries(DRAGONS)[Math.max(0,Math.min(4,Math.round(p.x/.27)+2))];
+  if(!dragons[key]) say(`No ${d.name} yet. Beat the ${areaNames[key]} boss for its egg`);
+  else if(!tierOf(key)) say(`Buy a ${d.name} saddle at the saddle tree first`);
+  else { saddle=key; if(flying2) dismount(); save(); paintTree(); openIndex(); say(`${d.name} picked. Click the left stick to fly`); }
+  return true;
+}
 const areaNames={forest:'Forest',desert:'Desert',snow:'Snow',lava:'Lava',swamp:'Swamp'};
 
 // ---------- Trading table ----------
 let myOffer=null, myOk=false, theirs=null, offerIndex=-1, partner=null;
 const table=stall('TRADING TABLE','both players accept',11,0,-Math.PI/2,0x2f9a4a);
 const board=label('No trade yet','stand here with a friend',2.4); board.position.set(0,1.35,-.3); table.group.add(board);
-const itemName=o=>!o?'nothing':o.k==='coins'?o.v+' coins':o.k==='rifts'?o.v+' rifts':o.k==='weapon'?ITEMS[o.v].name:DRAGONS[o.v].name+' saddle';
-const validItem=o=>o && ((o.k==='coins'&&(o.v===50||o.v===250)) || (o.k==='rifts'&&(o.v===5||o.v===25)) || (o.k==='weapon'&&Object.hasOwn(ITEMS,o.v)) || (o.k==='saddle'&&Object.hasOwn(DRAGONS,o.v)));
-const has=o=>o.k==='coins'?coins>=o.v:o.k==='rifts'?rifts>=o.v:o.k==='weapon'?owned.includes(o.v):saddles.includes(o.v);
-const same=(a,b)=>!!a&&!!b&&a.k===b.k&&a.v===b.v;
+const itemName=o=>!o?'nothing':o.k==='coins'?o.v+' coins':o.k==='rifts'?o.v+' rifts':o.k==='weapon'?ITEMS[o.v].name:DRAGONS[o.v].name+' '+TIERS[o.t-1]+' saddle';
+const validItem=o=>o && ((o.k==='coins'&&(o.v===50||o.v===250)) || (o.k==='rifts'&&(o.v===5||o.v===25)) || (o.k==='weapon'&&Object.hasOwn(ITEMS,o.v)) || (o.k==='saddle'&&Object.hasOwn(DRAGONS,o.v)&&[1,2,3].includes(o.t)));
+const has=o=>o.k==='coins'?coins>=o.v:o.k==='rifts'?rifts>=o.v:o.k==='weapon'?owned.includes(o.v):tierOf(o.v)===o.t;
+const same=(a,b)=>!!a&&!!b&&a.k===b.k&&a.v===b.v&&a.t===b.t;
 function move(o,sign){
   if(o.k==='coins') coins+=sign*o.v; else if(o.k==='rifts') rifts+=sign*o.v;
+  else if(o.k==='saddle'){
+    const had=tierOf(o.v);
+    if(sign>0){ if(!had) saddles.push(o.v); tiers[o.v]=Math.max(had,o.t); }
+    else { saddles.splice(saddles.indexOf(o.v),1); delete tiers[o.v]; if(saddle===o.v){ saddle=null; if(flying2) dismount(); } }
+    paintTree();
+  }
   else { const list=o.k==='weapon'?owned:saddles, i=list.indexOf(o.v);
     if(sign>0){ if(i<0) list.push(o.v); } else { if(i>=0) list.splice(i,1); if(equipped===o.v) equipped=null; if(saddle===o.v){ saddle=null; if(flying2) dismount(); } } }
 }
@@ -1017,7 +1169,7 @@ function tryCommit(){ if(myOk && theirs?.ok && myId<partner && has(myOffer)) sen
 button(table,-.9,'Offer','tap to change',()=>{
   const p=findPartner(); if(!p) return say('A friend has to stand at the table');
   if(p!==partner){ partner=p; theirs=null; }
-  const list=[{k:'coins',v:50},{k:'coins',v:250},{k:'rifts',v:5},{k:'rifts',v:25},...owned.map(v=>({k:'weapon',v})),...saddles.map(v=>({k:'saddle',v}))].filter(o=>validItem(o)&&has(o));
+  const list=[{k:'coins',v:50},{k:'coins',v:250},{k:'rifts',v:5},{k:'rifts',v:25},...owned.map(v=>({k:'weapon',v})),...saddles.map(v=>({k:'saddle',v,t:tierOf(v)}))].filter(o=>validItem(o)&&has(o));
   if(!list.length) return say('Nothing to offer yet');
   myOffer=list[++offerIndex%list.length]; myOk=false; showTrade(); sendOffer();
 });
@@ -1041,6 +1193,29 @@ function tradeMessage(m){
 
 // ---------- Powers ----------
 let powerPick=0, timeStop=0, shield=0;
+// Time Stop: a wave rushes outward into a dome, and whatever it passes stops
+const domes=[], DOME=32, GROW=1.6;
+const inDome=(p,d)=>Math.hypot(p.x-d.x,p.z-d.z)<d.r;
+const frozen=(p,owner)=>domes.some(d=>d.owner!==owner && inDome(p,d));
+function makeDome(x,z,owner){
+  const m=new THREE.Group(); m.position.set(x,heightAt(x,z),z); scene.add(m);
+  const shell=(geo,color,opacity,extra)=>{ const o=new THREE.Mesh(geo,new THREE.MeshBasicMaterial(Object.assign({color,opacity,transparent:true,side:THREE.DoubleSide,depthWrite:false,fog:false},extra))); m.add(o); return o; };
+  const skin=shell(new THREE.SphereGeometry(1,48,32),0x5a8cff,.13);
+  const grid=shell(new THREE.IcosahedronGeometry(1,4),0xbfe0ff,.12,{wireframe:true});
+  const front=shell(new THREE.SphereGeometry(1.05,48,32),0xe8f6ff,.5,{blending:THREE.AdditiveBlending});
+  const ring=shell(new THREE.TorusGeometry(1,.025,8,72).rotateX(Math.PI/2),0xffffff,.9); ring.position.y=.02;
+  domes.push({x,z,owner,r:0,t:0,m,skin,grid,front,ring});
+}
+function updateDomes(dt){
+  for(let i=domes.length-1;i>=0;i--){
+    const d=domes[i]; d.t+=dt;
+    const k=Math.min(1,d.t/GROW), end=Math.min(1,(9-d.t)*2);
+    if(d.t>=9){ d.m.traverse(o=>{ if(o.geometry){ o.geometry.dispose(); o.material.dispose(); } }); scene.remove(d.m); domes.splice(i,1); continue; }
+    d.r=DOME*(1-(1-k)*(1-k)); d.m.scale.setScalar(Math.max(.01,d.r));
+    d.front.visible=d.ring.visible=k<1; d.front.material.opacity=.5*(1-k); d.ring.material.opacity=.9*(1-k*.6);
+    d.skin.material.opacity=.13*end; d.grid.material.opacity=.12*end;
+  }
+}
 const meteors=[], bolts=[];
 const COST={flash:40,time:60,meteor:50,bolt:35,shield:40}, PNAME={flash:'Flash Speed',time:'Time Stop',meteor:'Meteor',bolt:'Lightning',shield:'Shield'};
 const usable=()=>powers.filter(p=>COST[p]);
@@ -1052,7 +1227,11 @@ function usePower(){
   mana-=COST[p]; say(PNAME[p].toUpperCase()+'!'); sfx.summon();
   const at=camera.getWorldPosition(new THREE.Vector3()), look=camera.getWorldDirection(new THREE.Vector3()); look.y=0; look.normalize();
   if(p==='flash') flashTime=8;
-  if(p==='time'){ timeStop=7; tone(800,1.5,'sine',.2,0,50); }
+  if(p==='time'){
+    timeStop=9; tone(800,1.6,'sine',.2,0,50); tone(200,1.6,'triangle',.18,0,40);
+    for(let i=domes.length-1;i>=0;i--) if(domes[i].owner===myId) domes[i].t=99;
+    makeDome(at.x,at.z,myId); send({type:'time',id:myId,x:at.x,z:at.z});
+  }
   if(p==='shield') shield=10;
   if(p==='meteor'){
     const x=at.x+look.x*18, z=at.z+look.z*18, m=new THREE.Mesh(blob(1.8,0xff5a14,0,0,0),new THREE.MeshBasicMaterial({color:0xff6a22})); m.position.set(x-12,heightAt(x,z)+35,z); scene.add(m);
@@ -1072,7 +1251,9 @@ function usePower(){
 }
 function updatePowers(dt){
   timeStop-=dt; shield-=dt;
-  scene.fog.color.set(timeStop>0?0x5a6a9a:0xb58a86);
+  updateDomes(dt);
+  const eye=camera.getWorldPosition(new THREE.Vector3());
+  scene.fog.color.set(domes.some(d=>inDome(eye,d))?0x5a6a9a:0xb58a86);
   for(let i=bolts.length-1;i>=0;i--) if((bolts[i].life-=dt)<0){ clearGroup(bolts[i].g); bolts.splice(i,1); }
   for(let i=meteors.length-1;i>=0;i--){
     const o=meteors[i]; o.t+=dt; const k=Math.min(1,o.t/1.2);
@@ -1143,7 +1324,7 @@ function updatePunch(dt,L,R){
 // Spawning: everyone gets one of the eight huts
 function spawnAtHut(){
   const h=HUTS[[...myId].reduce((t,c)=>t+c.charCodeAt(0),0)%8];
-  flying2=false; riding=false; vel.set(0,0,0); for(const k of handles) k.bar.visible=k.rod.visible=false;
+  flying2=false; seatOn=null; vel.set(0,0,0); for(const k of handles) k.bar.visible=k.rod.visible=false;
   rig.rotation.y=Math.atan2(h.x,h.z); rig.position.set(h.x,heightAt(h.x,h.z),h.z);
 }
 
@@ -1160,7 +1341,7 @@ function surface(x,z,y){
   return top;
 }
 function gorillaMove(dt){
-  if(!gorilla || riding || flying2) return vel.set(0,0,0);
+  if(!gorilla || seatOn || flying2) return vel.set(0,0,0);
   rig.updateMatrixWorld(true);
   const head=camera.getWorldPosition(new THREE.Vector3());
   const move=new THREE.Vector3(); let touching=0, lift=0;
@@ -1169,14 +1350,20 @@ function gorillaMove(dt){
     const w=h.c.getWorldPosition(new THREE.Vector3()).sub(head).multiplyScalar(1.5).add(head); // longer arms
     const top=surface(w.x,w.z,w.y), touch=w.y<top+.1;
     if(touch){
-      touching++; lift=Math.max(lift,top+.1-w.y);
-      if(prev[side]) move.sub(local.clone().sub(prev[side]).applyQuaternion(rig.quaternion).multiplyScalar(1.5));
+      const step=prev[side]?local.clone().sub(prev[side]).applyQuaternion(rig.quaternion).multiplyScalar(1.5):new THREE.Vector3();
+      // facing uphill, your arm swinging forward clips the slope: that must not drag you back down
+      const look=camera.getWorldDirection(new THREE.Vector3()); look.y=0; look.normalize();
+      if(heightAt(head.x+look.x,head.z+look.z)-heightAt(head.x,head.z)>.08 && step.x*look.x+step.z*look.z>0) step.set(0,0,0);
+      touching++; lift=Math.max(lift,top+.1-w.y); move.sub(step);
     }
     prev[side]=local;
   }
   if(touching){
     move.divideScalar(touching); move.y+=lift*.5;
     if(flashTime>0){ move.x*=2.6; move.z*=2.6; }
+    // uphill help: the slope carries you up, so climbing is as easy as walking
+    const rise=heightAt(head.x+move.x*8,head.z+move.z*8)-heightAt(head.x,head.z);
+    if(rise>0){ const grade=Math.min(1,rise/Math.max(.001,Math.hypot(move.x,move.z)*8)); move.y+=grade*Math.hypot(move.x,move.z); move.x*=1+grade*.6; move.z*=1+grade*.6; }
     rig.position.add(move);
     vel.copy(move).divideScalar(Math.max(dt,.001)).clampLength(0,flashTime>0?18:8);
   } else {
@@ -1184,13 +1371,18 @@ function gorillaMove(dt){
   }
   const under=surface(head.x,head.z,rig.position.y+1);
   const min=under+FLOOR;
-  if(rig.position.y<min){ rig.position.y=min; vel.y=0; vel.x*=.85; vel.z*=.85; }
+  if(rig.position.y<min){
+    // resting on flat ground slows you down, but a rising slope must not eat your momentum
+    const uphill=heightAt(head.x+vel.x*.15,head.z+vel.z*.15)>heightAt(head.x,head.z)+.02;
+    const drag=uphill?Math.exp(-1.2*dt):.85;
+    rig.position.y=min; vel.y=Math.max(0,uphill?vel.y:0); vel.x*=drag; vel.z*=drag;
+  }
   const r=Math.hypot(rig.position.x,rig.position.z);
   if(r>RADIUS-2){ rig.position.x*=(RADIUS-2)/r; rig.position.z*=(RADIUS-2)/r; }
 }
 
 // Arms: the elbow bends to match where your shoulder and hand are
-const fur=mat(0x2b3a55), skin=mat(0x8a6f66), UP=new THREE.Vector3(0,1,0);
+const fur=mat(0x2b3a55), skin=mat(0x8a6f66);
 function makeArm(){
   const add=(geo,m)=>{ const o=new THREE.Mesh(geo,m); o.visible=false; scene.add(o); return o; };
   const arm={upper:add(C(.065,.085,1,12),fur), fore:add(C(.09,.06,1,12),fur), shoulder:add(S(.11),fur), elbow:add(S(.075),fur), hand:add(B(.11,.05,.11),skin)};
@@ -1213,7 +1405,7 @@ function drawArms(){
   rig.updateMatrixWorld(true);
   const head=camera.getWorldPosition(new THREE.Vector3()), look=camera.getWorldDirection(new THREE.Vector3());
   look.y=0; look.normalize();
-  const right=new THREE.Vector3(-look.z,0,look.x), long=gorilla&&!riding&&!flying2;
+  const right=new THREE.Vector3(-look.z,0,look.x), long=gorilla&&!seatOn&&!flying2;
   for(const [side,h] of Object.entries(hands)){
     const arm=arms[side]; if(!arm) continue;
     const sx=side==='left'?-1:1;
@@ -1260,13 +1452,235 @@ function walk(mesh,target,speed,dt,stop){
 }
 
 const clock=new THREE.Clock(); let spawnTime=3;
-renderer.xr.addEventListener('sessionstart',spawnAtHut);
+// ---------- Hatchery: eggs, the hole, the egg's journey and the five nests ----------
+const dragonLevel=k=>Math.min(10,1+Math.floor((dragons[k]?.xp||0)/5));
+function dragonKill(k,n){
+  if(!dragons[k]) return;
+  const was=dragonLevel(k); dragons[k].xp+=n;
+  if(dragonLevel(k)>was){ sfx.level(); say(`Your ${DRAGONS[k].name} reached level ${dragonLevel(k)}! Its breath is stronger`); }
+  save();
+}
+const hatchery=new THREE.Group(); hatchery.position.set(HATCH.x,0,HATCH.z); scene.add(hatchery);
+const at3=(x,y,z)=>new THREE.Vector3(HATCH.x+x,y,HATCH.z+z);
+function put(geo,color,x,y,z,parent=hatchery,extra){ const m=new THREE.Mesh(geo,new (extra?THREE.MeshBasicMaterial:THREE.MeshLambertMaterial)(Object.assign({color},extra))); m.position.set(x,y,z); parent.add(m); return m; }
+// dirt and stone layers for the underground walls
+const dirtTex=(()=>{
+  const c=document.createElement('canvas'); c.width=c.height=256; const g=c.getContext('2d');
+  g.fillStyle='#5a3b24'; g.fillRect(0,0,256,256);
+  for(let y=0;y<256;y+=32){ g.fillStyle=y%64?'#4a2f1d':'#6b4a2e'; g.fillRect(0,y,256,12+Math.random()*10); }
+  for(let i=0;i<1400;i++){ g.fillStyle=['#2e1d12','#7d5a3a','#8d8a86','#3f2a1a'][i%4]; g.beginPath(); g.arc(Math.random()*256,Math.random()*256,1+Math.random()*(i%4===2?5:3),0,7); g.fill(); }
+  const t=new THREE.CanvasTexture(c); t.wrapS=t.wrapT=THREE.RepeatWrapping; t.repeat.set(4,4); t.colorSpace=THREE.SRGBColorSpace; return t;
+})();
+const dirtWall=(r,h,x,y,z,rz=0)=>{ const m=put(new THREE.CylinderGeometry(r,r,h,28,1,true),0xffffff,x,y,z,hatchery,{map:dirtTex,side:THREE.BackSide,fog:false}); m.rotation.z=rz; return m; };
+dirtWall(3.5,24.4,0,-12.1,0);                       // the shaft straight down
+dirtWall(1.8,9.6,4.8,-23,0,Math.PI/2);               // tunnel sideways
+dirtWall(2.2,24,9,-12.1,0);                          // riser for the glass tube
+const rockGeo=new THREE.DodecahedronGeometry(1,0);
+for(let i=0;i<70;i++){ // rocks poking out of the sides
+  const a=i*2.4, y=-.6-i*.32, k=.25+(i*7%10)/22, m=put(rockGeo,i%3?0x8d8a86:0x6f6a66,Math.cos(a)*3.4,y,Math.sin(a)*3.4);
+  m.scale.set(k,k*.7,k); m.rotation.set(i,i*2,i*3);
+}
+for(const [x,y] of [[0,-24.4],[9,-24.4]]){ const f=put(new THREE.CircleGeometry(x?2.2:3.5,28),0x241710,x,y,0); f.rotation.x=-Math.PI/2; }
+const rim=put(new THREE.RingGeometry(3.3,5.4,40),0x77746f,0,.04,0); rim.rotation.x=-Math.PI/2; rim.material.side=THREE.DoubleSide;
+for(let i=0;i<22;i++){ const a=i/22*Math.PI*2, m=put(rockGeo,i%2?0x8d8a86:0x9b968f,Math.cos(a)*3.75,.22,Math.sin(a)*3.75); m.scale.set(.5,.35,.5); m.rotation.y=i; }
+const signpost=new THREE.Group(); hatchery.add(signpost);
+const hatchSign=label('EGG HATCHERY','walk here holding an egg',2); hatchSign.position.set(0,2.6,4.6); signpost.add(hatchSign);
+for(const x of [-1,1]) put(new THREE.BoxGeometry(.1,2.6,.1),0x4a3120,x*1.05,1.3,4.58,signpost);
+// the fan that blows the egg back up
+const fan=new THREE.Group(); fan.position.set(9,-24,0); hatchery.add(fan);
+for(let i=0;i<5;i++){ const arm=new THREE.Group(); arm.rotation.y=i/5*Math.PI*2; const b=put(new THREE.BoxGeometry(1.3,.06,.45),0xb8c0cc,.75,0,0,arm,{fog:false}); b.rotation.x=.4; fan.add(arm); }
+// glass tube up to the surface, then a factory belt
+const tubeCurve=new THREE.CatmullRomCurve3([[9,-23,0],[9,-12,0],[9,-2,0],[9,1.5,0],[9,1.7,.9],[9,1.05,2.2]].map(p=>at3(...p)));
+{ const g=new THREE.TubeGeometry(tubeCurve,80,.42,14,false); g.translate(-HATCH.x,0,-HATCH.z);
+  put(g,0xaee6ff,0,0,0,hatchery,{transparent:true,opacity:.22,side:THREE.DoubleSide,depthWrite:false}); }
+for(let i=1;i<16;i++){ const p=tubeCurve.getPointAt(i/16), ring=put(new THREE.TorusGeometry(.45,.035,8,20),0x8f99a8,p.x-HATCH.x,p.y,p.z-HATCH.z,hatchery,{fog:false}); ring.lookAt(p.clone().add(tubeCurve.getTangentAt(i/16))); }
+put(new THREE.BoxGeometry(.9,.12,4.6),0x2a2d33,9,.82,4.4);
+for(const z of [2.4,4.4,6.4]) for(const x of [-.38,.38]) put(new THREE.BoxGeometry(.1,.8,.1),0x666c76,9+x,.4,z);
+const slats=Array.from({length:10},(_,i)=>put(new THREE.BoxGeometry(.86,.03,.14),0x555c68,9,.9,2.2+i*.46));
+for(const x of [-.5,.5]) put(new THREE.BoxGeometry(.08,.16,4.7),0xd9a000,9+x,.9,4.4);
+const BELT_END=at3(9,1.12,6.5);
+put(new THREE.BoxGeometry(1.1,.1,.6),0x6b4423,9,.84,6.6);
+// five nests, one for each kind of egg
+const NEST_NAMES={forest:'LEAF PILE',desert:'SAND PIT',snow:'SNOW NEST',lava:'LAVA POOL',swamp:'THE VOID'};
+const nests=Object.keys(DRAGONS).map((key,i)=>{
+  const x=-8.2-Math.sin(i/4*Math.PI)*1.2, z=-6+i*3, g=new THREE.Group(); g.position.set(x,0,z); hatchery.add(g);
+  const floor=put(new THREE.CylinderGeometry(1.25,1.35,.22,24),{forest:0x2f5d2a,desert:0x8a6a3a,snow:0xbcd6e8,lava:0x3a2320,swamp:0x07030f}[key],0,.11,0,g);
+  if(key==='forest') for(let n=0;n<70;n++){ const a=n*2.4, r=Math.sqrt(n/70)*1.05, l=put(new THREE.ConeGeometry(.16,.3,3),n%3?0x3f8f3a:0x86c25a,Math.cos(a)*r,.3+(n%4)*.03,Math.sin(a)*r,g); l.rotation.set(1.4+Math.sin(n),a,n); l.scale.z=.25; }
+  if(key==='desert'){ put(new THREE.CylinderGeometry(1.08,1.08,.08,24),0xe3c177,0,.24,0,g); for(let n=0;n<9;n++){ const a=n*.7, m=put(new THREE.SphereGeometry(.3,10,6),0xd9b466,Math.cos(a)*.75,.24,Math.sin(a)*.75,g); m.scale.y=.35; } }
+  if(key==='snow') for(let n=0;n<16;n++){ const a=n*.4, m=n<11?put(new THREE.SphereGeometry(.28,10,8),0xf4fbff,Math.cos(a*1.6)*.85,.27,Math.sin(a*1.6)*.85,g):put(new THREE.ConeGeometry(.1,.55,5),0x8fd8ff,Math.cos(a*4)*1.02,.45,Math.sin(a*4)*1.02,g); }
+  const glow=key==='lava'?put(new THREE.CircleGeometry(1.08,24),0xff5a12,0,.24,0,g,{}):null; if(glow) glow.rotation.x=-Math.PI/2;
+  if(key==='lava') for(let n=0;n<14;n++){ const a=n/14*Math.PI*2, m=put(rockGeo,0x2b1b18,Math.cos(a)*1.15,.25,Math.sin(a)*1.15,g); m.scale.setScalar(.22); }
+  const stars=[];
+  if(key==='swamp'){
+    const swirl=put(new THREE.RingGeometry(.35,1.15,32),0x4b1d8a,0,.235,0,g,{transparent:true,opacity:.55,side:THREE.DoubleSide}); swirl.rotation.x=-Math.PI/2;
+    for(let n=0;n<60;n++){ const a=n*2.4, r=Math.sqrt(n/60)*1.15; stars.push(put(new THREE.OctahedronGeometry(n%9?.02:.05),n%5?0xffffff:0xc89bff,Math.cos(a)*r,.35+(n*13%17)/12,Math.sin(a)*r,g,{})); }
+  }
+  const sign=label(NEST_NAMES[key],DRAGONS[key].name,1.1); sign.position.set(0,1.75,0); sign.rotation.y=Math.PI/2; g.add(sign);
+  return {key,x:HATCH.x+x,z:HATCH.z+z,stars,g};
+});
+// eggs
+function eggModel(key){
+  const d=DRAGONS[key], l=[piece(S(.15).scale(1,1.35,1),d.body,0,0,0)];
+  for(let n=0;n<16;n++){ const y=1-(n+.5)/8, r=Math.sqrt(1-y*y), a=n*2.4; l.push(piece(S(n%3?.032:.045),n%2?d.wing:d.breath,Math.cos(a)*r*.143,y*.195,Math.sin(a)*r*.143)); }
+  return new THREE.Mesh(mergeGeometries(l),armorMat);
+}
+function makeEgg(g){ g.mesh=eggModel(g.key); scene.add(g.mesh); g.hand=null; restEgg(g); return g; }
+function restEgg(g){
+  const belt=g.ready && Math.hypot(g.x-BELT_END.x,g.z-BELT_END.z)<.5;
+  g.mesh.position.set(g.x,belt?BELT_END.y:heightAt(g.x,g.z)+(fromHatch(g.x,g.z)<5.4?.26:.21),g.z); g.mesh.rotation.set(0,0,0);
+}
+function addEgg(g){ eggs.push(makeEgg(g)); save(); }
+for(const g of eggs) if(Object.hasOwn(DRAGONS,g.key)) makeEgg(g);
+function returnEggs(){ // an egg you were carrying comes back next to your hut
+  for(const g of eggs) if(g.carried){ const [x,z]=headXZ(); g.x=x*.97; g.z=z*.97; g.carried=false; g.hand=null; restEgg(g); }
+}
+const reachOf=h=>h.tip||h.c.getWorldPosition(new THREE.Vector3());
+let hatching=null;
+function eggGrip(side,h){
+  const mine=eggs.find(g=>g.hand===side), tip=reachOf(h);
+  if(mine){ // put it down
+    mine.hand=null; mine.carried=false;
+    const nest=nests.find(n=>Math.hypot(n.x-tip.x,n.z-tip.z)<1.8);
+    if(nest && mine.ready && nest.key===mine.key && !hatching){ mine.x=nest.x; mine.z=nest.z; startHatch(mine,nest); }
+    else {
+      mine.x=tip.x; mine.z=tip.z;
+      if(fromHatch(mine.x,mine.z)<4.2){ const d=fromHatch(mine.x,mine.z)||1; mine.x=HATCH.x+(mine.x-HATCH.x)/d*4.4; mine.z=d<.01?HATCH.z+4.4:HATCH.z+(mine.z-HATCH.z)/d*4.4; }
+      restEgg(mine);
+      if(nest) say(!mine.ready?'This egg has to go through the hole first':nest.key===mine.key?'Wait for the other egg to hatch':`Wrong nest! Put it in the ${NEST_NAMES[mine.key]}`);
+    }
+    save(); return true;
+  }
+  const g=eggs.find(g=>!g.hand && g!==hatching?.egg && g.mesh.position.distanceTo(tip)<.8);
+  if(!g) return false;
+  g.hand=side; g.carried=true; buzz(h,.6,80); tone(520,.12,'triangle',.2,0,780);
+  say(g.ready?`Take it to the ${NEST_NAMES[g.key]} and let go`:'Take the egg to the hatchery hole (between the city and the huts)');
+  messageTime=8; save(); return true;
+}
+function startHatch(egg,nest){ hatching={egg,nest,t:0,tick:0}; egg.mesh.position.set(nest.x,.55,nest.z); say('Something is moving inside...'); }
+let baby=null;
+function updateHatchery(dt,feet){
+  fan.rotation.y+=dt*14;
+  slats.forEach(m=>{ m.position.z+=dt*.8; if(m.position.z>6.6) m.position.z-=4.6; });
+  for(const n of nests) n.stars.forEach((s,i)=>s.position.y=.35+((i*13%17)/12+performance.now()/3000)%1.4);
+  for(const g of eggs){
+    if(!g.hand) continue;
+    const h=hands[g.hand]; if(!h) continue;
+    g.mesh.position.copy(reachOf(h)); g.mesh.position.y+=.12; g.x=feet.x; g.z=feet.z;
+    if(!g.ready && !flying2 && !seatOn && fromHatch(feet.x,feet.z)<8){ startCine(g,feet); return; }
+  }
+  if(hatching){
+    const o=hatching; o.t+=dt; o.tick-=dt;
+    o.egg.mesh.rotation.z=Math.sin(o.t*22)*.28*Math.min(1,o.t/2.5); o.egg.mesh.position.y=.55+Math.abs(Math.sin(o.t*9))*.06*o.t;
+    if(o.tick<=0){ o.tick=Math.max(.12,.6-o.t*.16); tone(1500+Math.random()*500,.05,'square',.16,0,300); }
+    if(o.t>3.2){
+      const key=o.egg.key, p=o.egg.mesh.position;
+      for(let i=0;i<34;i++){ const m=box(.09,.09,.02,i%2?DRAGONS[key].body:DRAGONS[key].wing,p.x,p.y,p.z); dust.push({mesh:m,life:1.3,v:new THREE.Vector3(Math.random()*6-3,2+Math.random()*4,Math.random()*6-3)}); }
+      scene.remove(o.egg.mesh); eggs.splice(eggs.indexOf(o.egg),1);
+      dragons[key]={xp:0}; if(saddles.includes(key)) saddle=key;
+      if(baby) baby.m.removeFromParent();
+      baby={m:makeDragon(key),t:0}; baby.m.position.copy(p); baby.m.rotation.y=Math.PI/2+Math.PI;
+      sfx.level(); tone(400,.6,'sawtooth',.2,0,900);
+      say(saddles.includes(key)?`${DRAGONS[key].name} hatched! Click the left stick to fly`:`${DRAGONS[key].name} hatched! Buy its saddle at the saddle tree`); messageTime=9;
+      hatching=null; save();
+    }
+  }
+  if(baby){ baby.t+=dt; baby.m.scale.setScalar(.08+.3*Math.min(1,baby.t/2)); flap(baby.m,true); baby.m.position.y=.7+Math.min(1,baby.t/2)*.6; if(baby.t>6){ baby.m.removeFromParent(); baby=null; } }
+}
+// sounds
+function sneeze(){
+  if(!ac) return;
+  const t=ac.currentTime;
+  tone(300,.3,'sawtooth',.22,t,420); tone(360,.35,'sawtooth',.26,t+.45,540); // ah... AH...
+  const n=ac.createBuffer(1,ac.sampleRate*.45,ac.sampleRate), a=n.getChannelData(0);
+  for(let i=0;i<a.length;i++) a[i]=(Math.random()*2-1)*Math.pow(1-i/a.length,1.6);
+  const src=ac.createBufferSource(), f=ac.createBiquadFilter(), g=ac.createGain();
+  src.buffer=n; f.type='bandpass'; f.frequency.setValueAtTime(3200,t+1); f.frequency.exponentialRampToValueAtTime(700,t+1.4); f.Q.value=.7; g.gain.value=1.1;
+  src.connect(f); f.connect(g); g.connect(ac.destination); src.start(t+1); // CHOO!
+  tone(520,.3,'square',.25,t+1,110);
+}
+// ---------- The cutscene ----------
+let cine=null;
+const fade=new THREE.Mesh(new THREE.SphereGeometry(.25,12,8),new THREE.MeshBasicMaterial({color:0,side:THREE.BackSide,transparent:true,depthTest:false,opacity:0,fog:false}));
+fade.renderOrder=30; fade.visible=false; camera.add(fade);
+function lookFrom(eye,target){ // put your eyes at a spot and turn you toward something
+  const f=new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion), d=target.clone().sub(eye);
+  if(Math.hypot(d.x,d.z)>.05) rig.rotation.y=Math.atan2(-d.x,-d.z)-Math.atan2(-f.x,-f.z);
+}
+const setEye=eye=>{ rig.position.copy(eye).sub(camera.position.clone().applyQuaternion(rig.quaternion)); rig.updateMatrixWorld(true); };
+// each leg of the trip: how long, where the egg is, and where you watch from
+const LEGS=[
+  {name:'self',dur:2.4},
+  {name:'fall',dur:5,egg:(k,c)=>k<.22?c.throwFrom.clone().lerp(at3(0,.6,0),k/.22).add(new THREE.Vector3(0,Math.sin(k/.22*Math.PI)*.9,0)):at3(0,.6-23.6*Math.pow((k-.22)/.78,1.7),0),off:[1.25,.45,1.25]},
+  {name:'tunnel',dur:2.6,egg:k=>at3(9*k,-23+Math.abs(Math.sin(k*14))*.15*(1-k),0),off:[-1.3,.45,.3]},
+  {name:'tube',dur:5,egg:k=>tubeCurve.getPointAt(k*k*(3-2*k)),off:[0,.1,1.45]},
+  {name:'belt',dur:3.6,egg:k=>at3(9,1.05+Math.sin(k*40)*.015+.07*k,2.2+4.3*k),off:[-1.9,.8,.2]}
+];
+function startCine(egg,feet){
+  const d=fromHatch(feet.x,feet.z), dx=d?(feet.x-HATCH.x)/d:0, dz=d?(feet.z-HATCH.z)/d:1, far=Math.max(5,d);
+  const spot=new THREE.Vector3(HATCH.x+dx*far,0,HATCH.z+dz*far); spot.y=heightAt(spot.x,spot.z);
+  const body=avatar(0x2b3a55); body.position.copy(spot); body.rotation.order='YXZ'; body.rotation.y=Math.atan2(-dx,-dz);
+  const throwFrom=spot.clone().add(new THREE.Vector3(-dx*.6,1.05,-dz*.6));
+  egg.hand=null; egg.carried=false; egg.mesh.position.copy(throwFrom);
+  // if anything interrupts, the egg has already made the trip
+  egg.ready=true; egg.x=BELT_END.x; egg.z=BELT_END.z; save();
+  cine={egg,body,throwFrom,leg:0,t:0,sneezed:false,home:rig.position.clone(),turn:rig.rotation.y,feet:{x:feet.x,z:feet.z},off:null};
+  signpost.visible=false;
+  // watch yourself from the side
+  const side=new THREE.Vector3(dz,0,-dx), eye=spot.clone().addScaledVector(side,2.8).add(new THREE.Vector3(-dx*.7,1.5,-dz*.7));
+  cine.eye=eye; lookFrom(eye,spot.clone().add(new THREE.Vector3(-dx*.5,1,-dz*.5)));
+  for(const k of Object.values(arms)) for(const m of [k.upper,k.fore,k.shoulder,k.elbow,k.hand]) if(m) m.visible=false;
+  vel.set(0,0,0); charge=0; orb.visible=false; closeIndex();
+}
+function runCine(dt){
+  const c=cine, leg=LEGS[c.leg];
+  c.t+=dt;
+  const k=Math.min(1,c.t/leg.dur);
+  fade.material.opacity=Math.max(0,1-c.t/.45, leg.name==='belt'?(c.t-leg.dur+.45)/.45:0); fade.visible=fade.material.opacity>0;
+  if(leg.name==='self'){
+    if(!c.sneezed && c.t>.35){ c.sneezed=true; sneeze(); }
+    const s=c.t-.35; c.body.rotation.x=s<1?-.32*Math.max(0,s):Math.max(0,.6-(s-1)*.45);
+    if(s>1){ c.egg.mesh.position.copy(c.throwFrom).add(new THREE.Vector3(0,(s-1)*.5,0)); c.egg.mesh.rotation.x+=dt*9; }
+    setEye(c.eye); animateFace(c.body,s>.1&&s<1.3);
+  } else {
+    const p=leg.egg(k,c), off=new THREE.Vector3(...leg.off);
+    c.egg.mesh.position.copy(p); c.egg.mesh.rotation.x+=dt*(leg.name==='belt'?0:5); c.egg.mesh.rotation.z+=dt*(leg.name==='belt'?0:2.5);
+    if(leg.name==='belt') c.egg.mesh.rotation.set(0,0,Math.sin(c.t*12)*.08);
+    setEye(p.clone().add(off));
+    if(leg.name==='tube' && !(c.whoosh>0)){ c.whoosh=.22; tone(110+k*200,.3,'sawtooth',.1,0,240+k*300); }
+    c.whoosh-=dt;
+    if(leg.name==='tunnel' && k>.85 && !c.thud){ c.thud=true; tone(70,.3,'sine',.4,0,40); }
+  }
+  const skip=hands.right?.source.gamepad?.buttons[4]?.pressed;
+  if(c.t<leg.dur && !skip) return;
+  c.leg++; c.t=0;
+  if(c.leg>=LEGS.length || skip) return endCine();
+  const next=LEGS[c.leg], p=next.egg(0,c), target=c.leg===1?at3(0,.5,0):p;
+  lookFrom(target.clone().add(new THREE.Vector3(...next.off)),target);
+}
+function endCine(){
+  const c=cine; cine=null; signpost.visible=true;
+  scene.remove(c.body); c.body.traverse(o=>o.geometry?.dispose());
+  rig.position.copy(c.home); rig.rotation.y=c.turn; rig.updateMatrixWorld(true);
+  c.egg.x=BELT_END.x; c.egg.z=BELT_END.z; restEgg(c.egg);
+  fade.visible=false; fade.material.opacity=0; vel.set(0,0,0);
+  say(`Grab your egg at the end of the belt, then take it to the ${NEST_NAMES[c.egg.key]}`); messageTime=10; save();
+}
+
+renderer.xr.addEventListener('sessionstart',()=>{ spawnAtHut(); returnEggs(); });
 reshape(); myLook(); showTrade();
 renderer.setAnimationLoop(()=>{
   const dt=Math.min(clock.getDelta(),.05);
   if(!renderer.xr.isPresenting) return; // VR only
   const head=new THREE.Vector3(); camera.getWorldPosition(head);
   const feet=new THREE.Vector3(head.x,heightAt(head.x,head.z),head.z);
+  if(cine){ // watching the egg's journey: the world waits for you
+    runCine(dt); music(); updateEffects(dt); hud.visible=false;
+    sendTime-=dt;
+    if(sendTime<=0 && cine){ sendTime=.1; send({type:'state',hat,coat,drag:null,id:myId,y:cine.home.y,x:cine.feet.x,z:cine.feet.z,ry:0,army:army.map(a=>[a.uid,a.mesh.position.x,a.mesh.position.z,a.mesh.scale.x])}); }
+    for(const id in others) others[id].seen=performance.now();
+    renderer.render(scene,camera); return;
+  }
+  hud.visible=true;
   flashTime-=dt;
   mana=Math.min(100,mana+6*dt); wipeWait-=dt; messageTime-=dt;
 
@@ -1275,7 +1689,7 @@ renderer.setAnimationLoop(()=>{
     const pad=h.source.gamepad; if(!pad) continue;
     const trigger=pad.buttons[0]?.pressed, grip=pad.buttons[1]?.pressed;
     if(side==='right'){
-      if(!flying2 && !bowInput(trigger,h) && trigger && !h.trigger && !(h.tip && (tryShop(h.tip) || tryStalls(h.tip))) && !(holding()?.type==='sword')) shoot(h.c,h.tip);
+      if(trigger && !h.trigger && h.tip && tryIndex(h.tip)){} else if(!flying2 && !bowInput(trigger,h) && trigger && !h.trigger && !(h.tip && (tryShop(h.tip) || tryTree(h.tip) || tryStalls(h.tip))) && !(holding()?.type==='sword')) shoot(h.c,h.tip);
       const a=pad.buttons[4]?.pressed; if(a&&!h.a) usePower(); h.a=a;
       const c=pad.buttons[3]?.pressed; if(c&&!h.c3) cyclePower(); h.c3=c;
     } else {
@@ -1284,14 +1698,15 @@ renderer.setAnimationLoop(()=>{
       if(!trigger) h.combo=false;
       const c=pad.buttons[3]?.pressed; if(c&&!h.c3) toggleDragon(); h.c3=c;
     }
-    if(grip&&!h.grip&&!flying2){
+    if(grip&&!h.grip&&!flying2 && !eggGrip(side,h)){
       if(side==='left') grab(h);
       else if(equipped){ stowed=!stowed; say(stowed?'Weapon put away':'Weapon drawn'); }
     }
     const x=side==='left' && pad.buttons[4]?.pressed;
     if(side==='left'){
-      if(x&&!h.x){ gorilla=!gorilla; vel.set(0,0,0); if(!gorilla && !riding) rig.position.y=0; say(gorilla?'Gorilla movement':'Stick movement'); }
+      if(x&&!h.x){ gorilla=!gorilla; vel.set(0,0,0); if(!gorilla && !seatOn) rig.position.y=0; say(gorilla?'Gorilla movement':'Stick movement'); }
       h.x=x;
+      const y=pad.buttons[5]?.pressed; if(y&&!h.y) toggleIndex(); h.y=y;
     }
     const b=side==='right' && pad.buttons[5]?.pressed;
     if(side==='right'){ if(b&&!h.b){ musicOn=!musicOn; say(musicOn?'Music on':'Music off'); } h.b=b; }
@@ -1300,14 +1715,14 @@ renderer.setAnimationLoop(()=>{
   // Movement: left stick moves where you look, right stick turns
   const before=headXZ();
   const lp=L?.source.gamepad, rp=R?.source.gamepad;
-  if(lp && !flying2 && (!gorilla || riding)){
+  if(lp && !flying2 && !seatOn && !gorilla){
     const f=new THREE.Vector3(); camera.getWorldDirection(f); f.y=0; f.normalize();
-    const side=new THREE.Vector3(-f.z,0,f.x), speed=(riding?9:3.5)*(flashTime>0?3:1);
+    const side=new THREE.Vector3(-f.z,0,f.x), speed=3.5*(flashTime>0?3:1);
     rig.position.addScaledVector(f,-(lp.axes[3]||0)*speed*dt).addScaledVector(side,(lp.axes[2]||0)*speed*dt);
     const r=Math.hypot(rig.position.x,rig.position.z);
     if(r>RADIUS-2){ rig.position.x*=(RADIUS-2)/r; rig.position.z*=(RADIUS-2)/r; }
   }
-  if(!gorilla && !riding && !flying2) rig.position.y=heightAt(...headXZ());
+  if(!gorilla && !seatOn && !flying2) rig.position.y=heightAt(...headXZ());
   if(rp){
     const x=rp.axes[2]||0;
     if(Math.abs(x)>.7){
@@ -1319,10 +1734,11 @@ renderer.setAnimationLoop(()=>{
     } else R.turned=false;
   }
   gorillaMove(dt);
+  updateRiders(dt);
   if(flying2) fly(dt,L,R);
   else {
     const now=headXZ();
-    if(blocked(...now) && !blocked(...before)){ rig.position.x-=now[0]-before[0]; rig.position.z-=now[1]-before[1]; vel.x=vel.z=0; }
+    if(!seatOn && blocked(...now) && !blocked(...before)){ rig.position.x-=now[0]-before[0]; rig.position.z-=now[1]-before[1]; vel.x=vel.z=0; }
     if(dragon){ flap(dragon,false); for(const w of dragon.wings) w.rotation.y=0; dragon.position.y=heightAt(dragon.position.x,dragon.position.z)+1; }
   }
   // Void Flick: hand above head, moving fast
@@ -1339,7 +1755,7 @@ renderer.setAnimationLoop(()=>{
   if(spawnTime<=0 && enemies.length<16){ spawnEnemy(); spawnTime=1.5; }
 
   for(let i=shots.length-1;i>=0;i--){
-    const s=shots[i]; if(s.arrow){ s.v.y-=9.8*dt; s.mesh.quaternion.setFromUnitVectors(UP,s.v.clone().normalize()); }
+    const s=shots[i]; if(!s.mine && domes.some(d=>d.owner===myId && inDome(s.mesh.position,d))) continue; if(s.arrow){ s.v.y-=9.8*dt; s.mesh.quaternion.setFromUnitVectors(UP,s.v.clone().normalize()); }
     s.mesh.position.addScaledVector(s.v,dt); s.life-=dt;
     const p=s.mesh.position, gone=s.life<=0 || p.y<heightAt(p.x,p.z);
     const hits=o=>Math.hypot(o.mesh.position.x-p.x,o.mesh.position.z-p.z)<.5*o.mesh.scale.x && p.y-o.mesh.position.y<1.9*o.mesh.scale.x && p.y>o.mesh.position.y;
@@ -1353,14 +1769,14 @@ renderer.setAnimationLoop(()=>{
   updatePowers(dt); updatePunch(dt,L,R);
   const hpBefore=hp;
   for(const a of army){
-    if(timeStop>0) break;
+    if(frozen(a.mesh.position,myId)) continue;
     const t=nearest(enemies.filter(e=>e!==held && !flying.includes(e) && e.mesh.position.distanceTo(feet)<18),a.mesh.position,30);
     if(t){ if(walk(a.mesh,t.mesh.position,3.5,dt,.6+.55*t.size)){ hurtEnemy(enemies.indexOf(t),a.power*dt*1.5); a.hp-=t.dmg*dt*.08; } }
-    else walk(a.mesh,feet,riding?8:3,dt,2.5);
+    else walk(a.mesh,feet,seatOn?8:3,dt,2.5);
   }
   for(let i=army.length-1;i>=0;i--) if(army[i].hp<=0){ burst(army[i].mesh.position,0x4488ff); scene.remove(army[i].mesh); army.splice(i,1); }
   for(const e of enemies){
-    if(timeStop>0 || e===held || flying.includes(e)) continue;
+    if(frozen(e.mesh.position,null) || e===held || flying.includes(e)) continue;
     const far=Math.hypot(e.mesh.position.x-feet.x,e.mesh.position.z-feet.z), safe=isSafe(feet.x,feet.z);
     const a=nearest(army,e.mesh.position,6+e.size);
     if(!e.aggro && !safe && (far<e.sight || a)){ e.aggro=true; }
@@ -1376,27 +1792,27 @@ renderer.setAnimationLoop(()=>{
     const d=Math.hypot(e.mesh.position.x,e.mesh.position.z);
     if(d<20){ e.mesh.position.x*=20/Math.max(d,.1); e.mesh.position.z*=20/Math.max(d,.1); }
   }
-  if(shield>0 || (flying2 && !grounded)) hp=Math.max(hp,hpBefore);
+  if(shield>0 || (flying2 && !grounded) || (seatOn && others[seatOn.id]?.air)) hp=Math.max(hp,hpBefore);
   if(hp<=0){
     if(lastKiller && performance.now()-lastKilled<5000) send({type:'ko',id:myId,to:lastKiller});
     lastKiller=null; vel.set(0,0,0);
-    hp=100; mana=100; riding=false; spawnAtHut(); held=null; flying.length=0;
+    hp=100; mana=100; spawnAtHut(); held=null; flying.length=0;
     for(const e of enemies) scene.remove(e.mesh); enemies.length=0;
     say('You fell! Your level is kept.');
   }
   for(let i=dust.length-1;i>=0;i--){
-    const p=dust[i]; p.life-=dt; p.v.y-=9*dt; p.mesh.position.addScaledVector(p.v,dt);
+    const p=dust[i]; if(frozen(p.mesh.position,null)) continue; p.life-=dt; p.v.y-=9*dt; p.mesh.position.addScaledVector(p.v,dt);
     if(p.life<=0){ scene.remove(p.mesh); p.mesh.geometry.dispose(); p.mesh.material.dispose(); dust.splice(i,1); }
   }
   sendTime-=dt;
   if(sendTime<=0){
     sendTime=.1;
-    send({type:'state',hat,coat,drag:flying2?dragonKey:null,wa:wingAngles,talk:isTalking(),id:myId,y:rig.position.y,x:feet.x,z:feet.z,ry:Math.atan2(camera.getWorldDirection(new THREE.Vector3()).x,camera.getWorldDirection(new THREE.Vector3()).z),
+    send({type:'state',hat,coat,drag:flying2?dragonKey:null,seats:dragonSeats,dy:dragon?.rotation.y||0,air:flying2&&!grounded,ride:seatOn,wa:wingAngles,talk:isTalking(),id:myId,y:rig.position.y,x:feet.x,z:feet.z,ry:Math.atan2(camera.getWorldDirection(new THREE.Vector3()).x,camera.getWorldDirection(new THREE.Vector3()).z),
       army:army.map(a=>[a.uid,a.mesh.position.x,a.mesh.position.z,a.mesh.scale.x])});
   }
   for(const id in others) if(performance.now()-others[id].seen>4000) drop(id);
   animateFace(mirror,isTalking());
-  drawArms(); updateWeapon(dt); updateTele(dt);
+  drawArms(); updateWeapon(dt); updateTele(dt); updateHatchery(dt,feet);
   music(); updateEffects(dt); for(const a of army) updateBar(a); for(const e of enemies) if(e.boss) updateBar(e);
   if(messageTime<0 && hp>0) save.t=(save.t||0)+dt; if(save.t>5){ save.t=0; save(); }
   drawHud();
