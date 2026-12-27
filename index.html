@@ -8,7 +8,7 @@
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 </head>
 <body>
-<div id="info">Riftborn v1.7 is a VR game: open it in a Quest headset. Friends type the same room code, press Join, then ENTER VR.<br>
+<div id="info">Riftborn v1.8 is a VR game: open it in a Quest headset. Friends type the same room code, press Join, then ENTER VR.<br>
 <input id="code" maxlength="20" placeholder="room code"> <button id="join">Join</button> <span id="status">Playing solo</span></div>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script type="module">
@@ -211,7 +211,7 @@ function settleProps(){
   const touched=new Set();
   for(const p of props){
     const m=p.matrix.clone();
-    if(craters.some(c=>Math.hypot(p.x-c.x,p.z-c.z)<c.r+1)) m.makeScale(0,0,0); else m.elements[13]=heightAt(p.x,p.z)+p.matrix.elements[13]-.05;
+    if(craters.some(c=>craterDist(c,p.x,p.z)<c.r+1)) m.makeScale(0,0,0); else m.elements[13]=heightAt(p.x,p.z)+p.matrix.elements[13]-.05;
     p.m.setMatrixAt(p.i,m); touched.add(p.m);
   }
   for(const m of touched) m.instanceMatrix.needsUpdate=true;
@@ -240,16 +240,10 @@ const stars=[]; for(let i=0;i<300;i++){ const a=Math.random()*6.28, h=150+Math.r
 const starGeo=new THREE.BufferGeometry(); starGeo.setAttribute('position',new THREE.Float32BufferAttribute(stars,3));
 scene.add(new THREE.Points(starGeo,new THREE.PointsMaterial({color:0xffffff,size:1.4,fog:false})));
 
-const VERSION='1.7', SAVE='riftborn-save'; // keep SAVE the same so progress survives updates
+const VERSION='1.8', SAVE='riftborn-save'; // keep SAVE the same so progress survives updates
 let level=1, xp=0, mana=100, hp=100, message='Train on the yellow dummies!', messageTime=6, wipeWait=0;
 const enemies=[], army=[], dummies=[], shots=[], dust=[];
 
-// Rideable beast
-const beast = new THREE.Group();
-box(.8,.6,1.6,0x6a4cc0,0,.8,0,beast);
-box(.55,.5,.55,0x7d5fd6,0,1.15,-1,beast);
-for(const x of [-.3,.3]) for(const z of [-.6,.6]) box(.2,.55,.2,0x3d2b75,x,.27,z,beast);
-beast.position.set(7,0,-4); scene.add(beast);
 let riding=false;
 
 let coins=0, rifts=0, equipped=null, stowed=false, bossFails=0, saddle=null, hat=null, coat=null;
@@ -358,13 +352,19 @@ function updateBar(a){
 
 // Void Flick: a real hole in the ground, a light pillar and flying rubble
 const craters=[], waves=[];
+// distance from a point to a crater, which may be a long trench
+function craterDist(c,x,z){
+  if(c.x2===undefined) return Math.hypot(x-c.x,z-c.z);
+  const dx=c.x2-c.x, dz=c.z2-c.z, t=Math.max(0,Math.min(1,((x-c.x)*dx+(z-c.z)*dz)/(dx*dx+dz*dz||1)));
+  return Math.hypot(x-c.x-dx*t,z-c.z-dz*t);
+}
 function reshape(){
   const col=groundGeo.attributes.color;
   col.array.set(baseColors);
   for(let i=0;i<gp.count;i++){
     const x=gp.getX(i), z=gp.getZ(i); let y=0, dark=1;
     for(const c of craters){
-      const d=Math.hypot(x-c.x,z-c.z)/c.r;
+      const d=craterDist(c,x,z)/c.r;
       if(d<1){ y=Math.min(y,-(c.depth||7)*(1-d*d*d)); dark=Math.min(dark,.12+.5*d); }
       else if(d<1.3){ y+=Math.sin((d-1)/.3*Math.PI)*1.1; dark=Math.min(dark,.65); }
     }
@@ -448,7 +448,7 @@ function updateBosses(feet,dt){
     say(`BOSS: ${b.name}`);
   }
 }
-const POWERS={tele:'TELEKINESIS: point your left hand and hold left grip',flash:'FLASH SPEED: press A',time:'TIME STOP: press A',meteor:'METEOR: press A',bolt:'LIGHTNING: press A',shield:'SHIELD: press A'};
+const POWERS={tele:'TELEKINESIS: point your left hand and hold left grip',flash:'FLASH SPEED: press A',time:'TIME STOP: press A',meteor:'METEOR: press A',bolt:'LIGHTNING: press A',shield:'SHIELD: press A',strength:'SUPER STRENGTH: hold both triggers, then punch'};
 function bossReward(e){
   const b=BOSSES.find(b=>b.key===e.boss); b.wait=120; coins+=e.coins;
   const left=Object.keys(POWERS).filter(p=>!powers.includes(p));
@@ -621,6 +621,13 @@ function receive(m){
   }
   if(m.type==='ko' && m.to===myId){ coins+=50; gain(50); say('You knocked out a rival! +50 XP, +50 coins'); }
   tradeMessage(m);
+  if(m.type==='punch' && [m.x,m.z,m.x2,m.z2,m.px,m.pz].every(Number.isFinite) && Math.hypot(m.x2-m.x,m.z2-m.z)<80){
+    trench(m.x,m.z,m.x2,m.z2);
+    const line={x:m.px,z:m.pz,x2:m.x2,z2:m.z2};
+    for(const a of army) if(craterDist(line,a.mesh.position.x,a.mesh.position.z)<8) a.hp=0;
+    const me=camera.getWorldPosition(new THREE.Vector3());
+    if(craterDist(line,me.x,me.z)<8){ hp-=50; lastKiller=m.id; lastKilled=performance.now(); say('A rival Rift Punched you!'); }
+  }
   if(m.type==='wipe'){
     const at=new THREE.Vector3(m.x,0,m.z); if(Number.isFinite(m.cx)&&Number.isFinite(m.cz)) makeCrater(m.cx,m.cz);
     for(const a of army) if(Math.hypot(a.mesh.position.x-at.x,a.mesh.position.z-at.z)<40) a.hp=0;
@@ -1077,6 +1084,62 @@ function updatePowers(dt){
   }
 }
 
+// Rift Punch (super strength, a rare boss drop): hold both triggers, then punch
+let charge=0, punchWait=0, punchLast={}, punchDone=false;
+const orb=new THREE.Group(); scene.add(orb); orb.visible=false;
+orb.add(new THREE.Mesh(new THREE.SphereGeometry(.12,16,12),new THREE.MeshBasicMaterial({color:0xf1dcff})),
+  new THREE.Mesh(new THREE.SphereGeometry(.2,16,12),new THREE.MeshBasicMaterial({color:0x8a2be2,transparent:true,opacity:.55,depthWrite:false,blending:THREE.AdditiveBlending})));
+const blasts=[];
+function trench(x,z,x2,z2){
+  craters.push({x,z,x2,z2,r:5.5,depth:4.5,life:60}); if(craters.length>4) craters.shift();
+  reshape(); sfx.boom();
+  const m=new THREE.Group(); scene.add(m);
+  const glow=(geo,o)=>{ const g=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({color:0x9b4dff,transparent:true,opacity:o,side:THREE.DoubleSide,depthWrite:false,blending:THREE.AdditiveBlending})); m.add(g); };
+  glow(new THREE.SphereGeometry(3.5,20,14),.85); glow(new THREE.TorusGeometry(5,.35,8,40),.7); glow(new THREE.TorusGeometry(7.5,.2,8,48),.45);
+  m.rotation.y=Math.atan2(x2-x,z2-z);
+  blasts.push({m,x,z,x2,z2,t:0});
+  for(let i=0;i<60;i++){
+    const k=Math.random(), px=x+(x2-x)*k, pz=z+(z2-z)*k;
+    const r=box(.2+Math.random()*.5,.2+Math.random()*.4,.2+Math.random()*.5,0x4a3a2c,px,heightAt(px,pz)+3,pz);
+    dust.push({mesh:r,life:2+Math.random(),v:new THREE.Vector3(Math.random()*10-5,5+Math.random()*8,Math.random()*10-5)});
+  }
+}
+function riftPunch(dir){
+  const at=camera.getWorldPosition(new THREE.Vector3());
+  const x=at.x+dir.x*6, z=at.z+dir.z*6, x2=at.x+dir.x*65, z2=at.z+dir.z*65;
+  trench(x,z,x2,z2);
+  const line={x:at.x,z:at.z,x2,z2};
+  for(let i=enemies.length-1;i>=0;i--){ const e=enemies[i]; if(craterDist(line,e.mesh.position.x,e.mesh.position.z)<8) hurtEnemy(i,e.boss?e.max*.4:999); }
+  send({type:'punch',id:myId,x,z,x2,z2,px:at.x,pz:at.z});
+  say('RIFT PUNCH!');
+}
+function updatePunch(dt,L,R){
+  punchWait-=dt;
+  for(let i=blasts.length-1;i>=0;i--){
+    const b=blasts[i]; b.t+=dt; const k=Math.min(1,b.t/1.1), x=b.x+(b.x2-b.x)*k, z=b.z+(b.z2-b.z)*k;
+    b.m.position.set(x,heightAt(x,z)+4,z); b.m.scale.setScalar(1+k*.5);
+    if(k>=1){ b.m.traverse(o=>{ if(o.geometry){ o.geometry.dispose(); o.material.dispose(); } }); scene.remove(b.m); blasts.splice(i,1); }
+  }
+  const both=powers.includes('strength') && !flying2 && !weapon.drawing && L?.source.gamepad?.buttons[0]?.pressed && R?.source.gamepad?.buttons[0]?.pressed && L.tip && R.tip;
+  if(!both){ charge=0; orb.ready=false; orb.visible=false; punchLast={}; punchDone=false; return; }
+  if(punchDone) return; // let go of the triggers before the next one
+  if(punchWait>0 || mana<40){ if(charge===0){ say(punchWait>0?'Rift Punch is recharging':'Rift Punch needs 40 mana'); charge=.001; } return; }
+  charge+=dt;
+  orb.visible=true; orb.position.copy(L.tip).add(R.tip).multiplyScalar(.5);
+  orb.scale.setScalar(.3+Math.min(1,charge/.8)*1.1+Math.sin(performance.now()/40)*.08);
+  if(charge>.8 && !orb.ready){ orb.ready=true; say('Charged! PUNCH!'); buzz(L,.7,150); buzz(R,.7,150); }
+  for(const [key,h] of [['L',L],['R',R]]){
+    const rel=h.c.position.clone().sub(camera.position).applyQuaternion(rig.quaternion), trail=punchLast[key]||(punchLast[key]=[]);
+    trail.push({p:rel,t:performance.now()}); while(trail.length>2 && performance.now()-trail[0].t>120) trail.shift();
+    if(trail.length<2 || charge<.8) continue;
+    // aim follows the whole swing of your fist over the last moment
+    const move=rel.clone().sub(trail[0].p), secs=Math.max((performance.now()-trail[0].t)/1000,dt), flat=new THREE.Vector3(move.x,0,move.z);
+    if(flat.length()>.22 && flat.length()/secs>1.3 && flat.dot(new THREE.Vector3(rel.x,0,rel.z))>0){
+      mana-=40; punchWait=15; punchDone=true; charge=0; orb.visible=false; orb.ready=false; buzz(h,1,400); riftPunch(flat.normalize()); return;
+    }
+  }
+}
+
 // Spawning: everyone gets one of the eight huts
 function spawnAtHut(){
   const h=HUTS[[...myId].reduce((t,c)=>t+c.charCodeAt(0),0)%8];
@@ -1216,13 +1279,13 @@ renderer.setAnimationLoop(()=>{
       const a=pad.buttons[4]?.pressed; if(a&&!h.a) usePower(); h.a=a;
       const c=pad.buttons[3]?.pressed; if(c&&!h.c3) cyclePower(); h.c3=c;
     } else {
-      if(trigger&&!h.trigger) summon();
+      if(trigger&&R?.source.gamepad?.buttons[0]?.pressed) h.combo=true;
+      if(!trigger&&h.trigger&&!h.combo) summon();
+      if(!trigger) h.combo=false;
       const c=pad.buttons[3]?.pressed; if(c&&!h.c3) toggleDragon(); h.c3=c;
     }
     if(grip&&!h.grip&&!flying2){
-      if(riding){ riding=false; beast.position.set(feet.x+1.2,0,feet.z); rig.position.y=0; }
-      else if(beast.position.distanceTo(feet)<2.5){ riding=true; say('Riding! Squeeze grip to hop off'); }
-      else if(side==='left') grab(h);
+      if(side==='left') grab(h);
       else if(equipped){ stowed=!stowed; say(stowed?'Weapon put away':'Weapon drawn'); }
     }
     const x=side==='left' && pad.buttons[4]?.pressed;
@@ -1254,10 +1317,6 @@ renderer.setAnimationLoop(()=>{
         rig.position.set(feet.x+off.x,rig.position.y,feet.z+off.z); rig.rotation.y+=a; R.turned=true;
       }
     } else R.turned=false;
-  }
-  if(riding){
-    rig.position.y=feet.y+.7; beast.position.set(feet.x,feet.y,feet.z);
-    const f=new THREE.Vector3(); camera.getWorldDirection(f); beast.rotation.y=Math.atan2(-f.x,-f.z);
   }
   gorillaMove(dt);
   if(flying2) fly(dt,L,R);
@@ -1291,7 +1350,7 @@ renderer.setAnimationLoop(()=>{
     if(e>=0) hurtEnemy(e,dmg); else if(d) train(d,dmg);
     if(e>=0||d||rival||gone){ scene.remove(s.mesh); shots.splice(i,1); }
   }
-  updatePowers(dt);
+  updatePowers(dt); updatePunch(dt,L,R);
   const hpBefore=hp;
   for(const a of army){
     if(timeStop>0) break;
