@@ -8,7 +8,7 @@
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 </head>
 <body>
-<div id="info">Riftborn v2.0 is a VR game: open it in a Quest headset. Friends type the same room code, press Join, then ENTER VR.<br>
+<div id="info">Riftborn v2.1 is a VR game: open it in a Quest headset. Friends type the same room code, press Join, then ENTER VR.<br>
 <input id="code" maxlength="20" placeholder="room code"> <button id="join">Join</button> <span id="status">Playing solo</span></div>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script type="module">
@@ -52,12 +52,20 @@ function areaAt(x,z){
 // Land: a green mountain top in the middle, a rocky rim, and trails down to the other zones
 const HUTS=Array.from({length:8},(_,i)=>{ const a=(i+.5)*Math.PI/4; return {x:Math.cos(a)*44,z:Math.sin(a)*44}; });
 const HATCH={x:0,z:-32}, HOLE=3.6, fromHatch=(x,z)=>Math.hypot(x-HATCH.x,z-HATCH.z);
+const CAVES=[{key:'forest',x:0,z:34,y:0},{key:'desert',x:125,z:30,y:-8},{key:'snow',x:42,z:-108,y:-8},{key:'lava',x:-118,z:30,y:-8},{key:'swamp',x:30,z:118,y:-8}];
+const nearCave=(x,z,d)=>CAVES.some(c=>Math.hypot(x-c.x,z-c.z)<d);
+const caveWall=(x,z)=>CAVES.some(c=>{ const d=Math.hypot(x-c.x,z-c.z); if(d<9.6||d>12) return false; const a=Math.atan2(z-c.z,x-c.x)-Math.atan2(-c.z,-c.x); return Math.abs(Math.atan2(Math.sin(a),Math.cos(a)))>.75; });
 const ease=k=>{ k=Math.min(1,Math.max(0,k)); return k*k*(3-2*k); };
 const onTrail=(x,z)=>(Math.abs(z)<4 && Math.abs(x)>50 && Math.abs(x)<84) || (Math.abs(x)<4 && Math.abs(z)>50 && Math.abs(z)<84);
 const nearHut=(x,z,d)=>HUTS.some(h=>Math.hypot(x-h.x,z-h.z)<d);
 const isSafe=(x,z)=>Math.hypot(x,z)<21 || nearHut(x,z,7) || fromHatch(x,z)<13;
-const blocked=(x,z)=>{ const r=Math.hypot(x,z); return fromHatch(x,z)<HOLE || r>57 && r<76 && !onTrail(x,z); };
+const blocked=(x,z)=>{ const r=Math.hypot(x,z); return fromHatch(x,z)<HOLE || caveWall(x,z) || r>57 && r<76 && !onTrail(x,z); };
 function landAt(x,z){
+  let y=rawLand(x,z);
+  for(const c of CAVES){ const d=Math.hypot(x-c.x,z-c.z); if(d<21) y=c.y+(y-c.y)*ease((d-13)/8); }
+  return y;
+}
+function rawLand(x,z){
   const r=Math.hypot(x,z), hills=Math.sin(x*.11)*Math.cos(z*.09)*1.5+Math.sin(x*.23+z*.19)*.6;
   let flat=ease((r-20)/8);
   for(const h of HUTS) flat*=ease((Math.hypot(x-h.x,z-h.z)-6)/5);
@@ -115,32 +123,53 @@ function piece(geo,color,x,y,z,rx=0,rz=0){
   g.setAttribute('color',new THREE.BufferAttribute(a,3)); return g;
 }
 const B=(w,h,d)=>new THREE.BoxGeometry(w,h,d), C=(a,b,h,n=10)=>new THREE.CylinderGeometry(a,b,h,n), S=r=>new THREE.SphereGeometry(r,10,8);
+const Lathe=(pts,n=14)=>new THREE.LatheGeometry(pts.map(p=>new THREE.Vector2(...p)),n);
+const Cap=(r,len)=>new THREE.CapsuleGeometry(r,len,3,10);
+const Dome=(r,part=.5)=>new THREE.SphereGeometry(r,14,8,0,Math.PI*2,0,Math.PI*part);
+const Plate=(pts,depth,bevel=.012)=>{ const s=new THREE.Shape(); pts.forEach((p,i)=>i?s.lineTo(...p):s.moveTo(...p)); const g=new THREE.ExtrudeGeometry(s,{depth,bevelThickness:bevel,bevelSize:bevel,bevelSegments:1}); g.translate(0,0,-depth/2); return g; };
 function knightParts(color){
   if(parts[color]) return parts[color];
-  const steel=0xaab2bd, dark=0x3a3f48, gold=0xc9a23a;
-  const body=mergeGeometries([
-    piece(C(.25,.18,.5),steel,0,1.14,0), piece(B(.26,.62,.03),color,0,1.0,.235),
-    piece(B(.07,.2,.02),gold,0,1.17,.255), piece(B(.18,.06,.02),gold,0,1.19,.255),
-    piece(C(.2,.22,.1),dark,0,.86,0), piece(C(.19,.25,.2),steel,0,.74,0),
-    piece(S(.13),steel,-.29,1.34,0), piece(S(.13),steel,.29,1.34,0),
-    piece(C(.07,.07,.1),dark,0,1.43,0), piece(C(.14,.15,.22),steel,0,1.57,0),
-    piece(new THREE.ConeGeometry(.15,.13,10),steel,0,1.74,0), piece(B(.2,.035,.03),0x07070a,0,1.59,.14),
-    piece(B(.03,.13,.03),gold,0,1.56,.15), piece(B(.05,.14,.24),color,0,1.82,-.03),
-    piece(B(.48,.8,.03),color,0,.98,-.27,.08),
-    // left arm holding a shield
-    piece(C(.07,.06,.34),steel,-.34,1.16,0,0,-.15), piece(C(.065,.05,.3),dark,-.36,.9,.08,-.6),
-    piece(B(.06,.55,.4),color,-.44,.98,.16), piece(B(.07,.45,.06),gold,-.45,.98,.16), piece(B(.07,.06,.3),gold,-.45,1.06,.16)
-  ]);
+  const steel=0xaab2bd, edge=0xd5dbe2, dark=0x3a3f48, mail=0x6c727c, gold=0xc9a23a, leather=0x4a3020;
+  const list=[
+    // breastplate with a waist, ridge and belt
+    piece(Lathe([[0,.84],[.16,.85],[.15,.98],[.21,1.12],[.245,1.26],[.21,1.38],[.09,1.43],[0,1.43]]).scale(1.08,1,.78),steel,0,0,0),
+    piece(C(.175,.175,.07,14).scale(1.08,1,.8),leather,0,.93,0), piece(B(.07,.06,.02),gold,0,.93,.145),
+    // skirt of mail and plates
+    piece(Lathe([[.25,.66],[.2,.8],[.16,.9]]).scale(1.08,1,.8),mail,0,0,0),
+    // tabard with emblem
+    piece(Plate([[-.1,.56],[0,.5],[.1,.56],[.12,.92],[.13,1.3],[-.13,1.3],[-.12,.92]],.012,.004),color,0,0,.2),
+    piece(Plate([[0,1.04],[.05,1.14],[0,1.24],[-.05,1.14]],.012,.004),gold,0,0,.215),
+    // gorget and neck
+    piece(C(.085,.14,.09,14),edge,0,1.44,0), piece(C(.065,.07,.09),mail,0,1.49,0),
+    // helmet: rounded dome, face plate, eye slit, breathing holes, plume
+    piece(Dome(.14,.55).scale(1,1.05,1.05),steel,0,1.63,0), piece(Lathe([[.11,1.49],[.142,1.55],[.142,1.63]]),steel,0,0,0),
+    piece(Plate([[-.09,1.5],[0,1.47],[.09,1.5],[.11,1.6],[-.11,1.6]],.03),edge,0,0,.13),
+    piece(B(.19,.024,.02),0x050508,0,1.615,.148), piece(B(.022,.15,.03),gold,0,1.63,.148), piece(B(.24,.02,.02),gold,0,1.645,.135),
+    ...[-.05,-.025,.025,.05].map(x=>piece(B(.008,.05,.012),0x050508,x,1.54,.158)),
+    piece(new THREE.TorusGeometry(.15,.032,6,14,Math.PI*.8).rotateY(-Math.PI/2).rotateX(-.3),color,0,1.67,-.04),
+    // cape, curved around the back
+    piece(new THREE.CylinderGeometry(.2,.36,.86,14,4,true,Math.PI*.62,Math.PI*.76),color,0,.95,-.03),
+    piece(new THREE.CylinderGeometry(.197,.355,.855,14,4,true,Math.PI*.62,Math.PI*.76).scale(-1,1,1),color,0,.95,-.03),
+    // shield arm
+    piece(Cap(.058,.2),mail,-.3,1.2,0,0,-.18), piece(Cap(.052,.18),steel,-.34,.94,.08,-.7), piece(S(.062),edge,-.33,1.06,.02),
+    piece(S(.065),leather,-.36,.87,.19),
+    piece(Plate([[-.2,.25],[.2,.25],[.2,.02],[.13,-.2],[0,-.34],[-.13,-.2],[-.2,.02]],.035,.018).rotateY(-.5),color,-.42,1.0,.22),
+    piece(Plate([[-.035,.2],[.035,.2],[.035,.04],[.13,.04],[.13,-.03],[.035,-.03],[0,-.26],[-.035,-.03],[-.13,-.03],[-.13,.04],[-.035,.04]],.02,.004).rotateY(-.5),gold,-.433,1.0,.247)
+  ];
+  for(const s of [-1,1]){ // layered shoulder plates
+    list.push(piece(Dome(.13,.5),edge,s*.27,1.31,0,0,-s*.35), piece(Dome(.115,.5),steel,s*.31,1.255,0,0,-s*.6), piece(new THREE.TorusGeometry(.128,.012,5,14).rotateX(Math.PI/2),gold,s*.27,1.31,0,0,-s*.35));
+  }
+  const body=mergeGeometries(list);
   const leg=mergeGeometries([
-    piece(C(.1,.08,.36),dark,0,-.18,0), piece(S(.085),steel,0,-.37,.02),
-    piece(C(.085,.065,.34),steel,0,-.55,0), piece(B(.15,.09,.27),dark,0,-.71,.05)
+    piece(Cap(.075,.22),mail,0,-.18,0), piece(C(.088,.072,.22,12),steel,0,-.15,.008), piece(S(.075),edge,0,-.37,.015), piece(Dome(.05,.5),gold,0,-.37,.07,Math.PI/2),
+    piece(Lathe([[.045,-.66],[.062,-.62],[.084,-.48],[.07,-.4]]),steel,0,0,0),
+    piece(Cap(.065,.13).rotateX(Math.PI/2).scale(1,.75,1),dark,0,-.7,.05), piece(B(.135,.025,.25),leather,0,-.742,.05)
   ]);
   const sword=mergeGeometries([ // pivots at the shoulder
-    piece(C(.07,.06,.32),steel,0,-.16,0), piece(S(.07),dark,0,-.32,0),
-    piece(C(.06,.05,.3),steel,0,-.33,.14,Math.PI/2), piece(S(.07),dark,0,-.33,.3),
-    piece(C(.025,.025,.16),0x5a3b22,0,-.31,.3), piece(S(.035),gold,0,-.4,.3),
-    piece(B(.26,.035,.06),gold,0,-.22,.3), piece(B(.07,.72,.018),0xdfe6ee,0,.15,.3),
-    piece(new THREE.ConeGeometry(.049,.12,4),0xdfe6ee,0,.57,.3)
+    piece(Cap(.058,.2),mail,0,-.13,0), piece(S(.062),edge,0,-.28,0), piece(Cap(.052,.18),steel,0,-.31,.13,Math.PI/2), piece(C(.07,.05,.09,12),steel,0,-.31,.21,Math.PI/2), piece(S(.062),leather,0,-.31,.3),
+    piece(C(.022,.022,.17),leather,0,-.31,.3), piece(S(.033),gold,0,-.41,.3),
+    piece(C(.018,.018,.28,8),gold,0,-.215,.3,0,Math.PI/2), piece(S(.026),gold,-.14,-.215,.3), piece(S(.026),gold,.14,-.215,.3),
+    piece(Plate([[-.04,-.2],[.04,-.2],[.032,.46],[0,.6],[-.032,.46]],.008,.006),0xe6edf5,0,0,.3), piece(B(.01,.6,.022),mail,0,.13,.3)
   ]);
   return parts[color]={body,leg,sword};
 }
@@ -195,7 +224,7 @@ for(let i=0;i<950;i++){
 const dummyObj=new THREE.Object3D();
 function instances(geo,material,list){
   // keep trails, the city and hut yards clear
-  list=list.filter(([x,z])=>{ const r=Math.hypot(x,z); return r>19 && !nearHut(x,z,5) && fromHatch(x,z)>14 && !((Math.abs(x)<4.5 && Math.abs(z)>45 && Math.abs(z)<88)||(Math.abs(z)<4.5 && Math.abs(x)>45 && Math.abs(x)<88)); });
+  list=list.filter(([x,z])=>{ const r=Math.hypot(x,z); return r>19 && !nearHut(x,z,5) && !nearCave(x,z,15) && fromHatch(x,z)>14 && !((Math.abs(x)<4.5 && Math.abs(z)>45 && Math.abs(z)<88)||(Math.abs(z)<4.5 && Math.abs(x)>45 && Math.abs(x)<88)); });
   const m=new THREE.InstancedMesh(geo,material,list.length);
   list.forEach(([x,z,k],i)=>{
     dummyObj.position.set(x,0,z); dummyObj.rotation.set(0,Math.random()*6,0); dummyObj.scale.setScalar(k); dummyObj.updateMatrix();
@@ -250,7 +279,7 @@ const stars=[]; for(let i=0;i<300;i++){ const a=Math.random()*6.28, h=150+Math.r
 const starGeo=new THREE.BufferGeometry(); starGeo.setAttribute('position',new THREE.Float32BufferAttribute(stars,3));
 scene.add(new THREE.Points(starGeo,new THREE.PointsMaterial({color:0xffffff,size:1.4,fog:false})));
 
-const VERSION='2.0', SAVE='riftborn-save'; // keep SAVE the same so progress survives updates
+const VERSION='2.1', SAVE='riftborn-save'; // keep SAVE the same so progress survives updates
 let level=1, xp=0, mana=100, hp=100, message='Train on the yellow dummies!', messageTime=6, wipeWait=0;
 const enemies=[], army=[], dummies=[], shots=[], dust=[];
 
@@ -358,7 +387,7 @@ function addBar(g){
 function updateBar(a){
   const k=Math.max(0,a.hp/a.max), right=new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,0);
   const bars=a.mesh.children.filter(c=>c.isSprite);
-  for(const b of bars){ const w=a.mesh.scale.x; const off=right.clone().multiplyScalar(-.225); off.applyQuaternion(a.mesh.quaternion.clone().invert()); b.position.set(off.x,2.15,off.z); }
+  for(const b of bars){ const w=a.mesh.scale.x; const off=right.clone().multiplyScalar(-.225); off.applyQuaternion(a.mesh.quaternion.clone().invert()); b.position.set(off.x,b.userData.high?2.5:2.15,off.z); }
   a.mesh.bar.scale.x=Math.max(.001,.45*k); a.mesh.bar.material.color.setHSL(k*.33,.8,.5);
 }
 
@@ -439,7 +468,7 @@ function spawnEnemy(){ // monsters depend on the area and stand guard until you 
   const p=new THREE.Vector3(); camera.getWorldPosition(p);
   const a=Math.random()*Math.PI*2, r=24+Math.random()*24;
   const x=p.x+Math.cos(a)*r, z=p.z+Math.sin(a)*r;
-  if(Math.hypot(x,z)>RADIUS-3 || isSafe(x,z) || nearHut(x,z,14) || Math.hypot(x,z)<24 || (Math.hypot(x,z)>55 && Math.hypot(x,z)<80)) return;
+  if(Math.hypot(x,z)>RADIUS-3 || isSafe(x,z) || nearHut(x,z,14) || nearCave(x,z,16) || Math.hypot(x,z)<24 || (Math.hypot(x,z)>55 && Math.hypot(x,z)<80)) return;
   const k=areaAt(x,z);
   addEnemy({color:k.color,size:k.size,hp:k.hp,xp:k.xp,speed:k.speed,dmg:k.dmg,coins:Math.ceil(k.xp/2),sight:13},x,z);
 }
@@ -469,10 +498,6 @@ function bossReward(e){
   if(left.length && (Math.random()<.15 || bossFails>=7)){
     const p=left[Math.random()*left.length|0]; powers.push(p); bossFails=0; text='RARE POWER! '+POWERS[p]+' (right stick click changes power)';
   } else bossFails++;
-  if(!dragons[e.boss] && !eggs.some(g=>g.key===e.boss) && Math.random()<.12){
-    addEgg({key:e.boss,ready:false,x:e.mesh.position.x,z:e.mesh.position.z});
-    text=`A ${DRAGONS[e.boss].name.replace(' Dragon','')} egg dropped! Grab it with grip`;
-  }
   say(text); messageTime=9;
   save();
 }
@@ -500,7 +525,7 @@ function hurtEnemy(i,n){
     if(e===held) held=null;
     if(!e.boss){ coins+=e.coins; if(Math.random()<.08) rifts++; }
     gain(e.xp);
-    if(e.boss) bossReward(e);
+    if(e.mother) motherReward(e); else if(e.boss) bossReward(e);
   }
 }
 function voidFlick(){
@@ -609,7 +634,7 @@ document.getElementById('join').onclick=join;
 
 function drop(id){
   const o=others[id]; if(!o) return;
-  scene.remove(o.body); if(o.dragon) o.dragon.removeFromParent(); for(const u of o.army.values()) scene.remove(u.mesh); delete others[id];
+  scene.remove(o.body); if(o.dragon) o.dragon.removeFromParent(); if(o.pet) o.pet.removeFromParent(); for(const u of o.army.values()) scene.remove(u.mesh); delete others[id];
 }
 function receive(m){
   if(!m || m.id===myId) return;
@@ -649,6 +674,14 @@ function receive(m){
     for(const a of army) if(craterDist(line,a.mesh.position.x,a.mesh.position.z)<8) a.hp=0;
     const me=camera.getWorldPosition(new THREE.Vector3());
     if(craterDist(line,me.x,me.z)<8){ hp-=50; lastKiller=m.id; lastKilled=performance.now(); say('A rival Rift Punched you!'); }
+  }
+  if(m.type==='breath' && Object.hasOwn(DRAGONS,m.key) && [...m.p,...m.d].every(Number.isFinite)) dragonPower(m.key,new THREE.Vector3(...m.p),new THREE.Vector3(...m.d).normalize(),1,false);
+  if(m.type==='state'){
+    const o=others[m.id], p=m.pet, k=Array.isArray(p)&&Object.hasOwn(DRAGONS,p[0])?p[0]:null;
+    if(o){
+      if(o.petKey!==k){ if(o.pet) o.pet.removeFromParent(); o.pet=k?makeDragon(k):null; o.petKey=k; }
+      if(o.pet){ const moved=Math.hypot(p[1]-o.pet.position.x,p[3]-o.pet.position.z)>.03; o.pet.position.set(p[1],p[2],p[3]); o.pet.rotation.y=p[4]; foldWings(o.pet); stepLegs(o.pet,moved); }
+    }
   }
   if(m.type==='time' && Number.isFinite(m.x) && Number.isFinite(m.z)){
     for(let i=domes.length-1;i>=0;i--) if(domes[i].owner===m.id) domes[i].t=99;
@@ -897,28 +930,90 @@ const DRAGONS={
   lava:{name:'Fire Dragon',body:0xb3240f,wing:0xff7a1a,breath:0xff6a10},
   swamp:{name:'Shadow Dragon',body:0x2a1446,wing:0x6b2fb0,breath:0xa64dff}
 };
+// Dragons: scaled hide, curved neck and tail, jointed legs and membrane wings
+const dragonMat=new THREE.MeshStandardMaterial({vertexColors:true,metalness:.15,roughness:.7}), dragonCache={}, boneMats={};
+function scales(geo,color,x=0,y=0,z=0,rx=0,rz=0){ // every facet a slightly different shade, like scales
+  const g=piece(geo,color,x,y,z,rx,rz), a=g.attributes.color.array;
+  for(let i=0;i<a.length;i+=9){ const k=.8+Math.random()*.34; for(let j=0;j<9;j++) a[i+j]*=k; }
+  return g;
+}
+function limb(list,a,b,r1,r2,color,joint=true){ // a tapered bone of flesh from a to b
+  const A=new THREE.Vector3(...a), d=new THREE.Vector3(...b).sub(A), g=new THREE.CylinderGeometry(r2,r1,d.length(),10,2,true);
+  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP,d.clone().normalize())); g.translate(A.x+d.x/2,A.y+d.y/2,A.z+d.z/2);
+  list.push(scales(g,color)); if(joint) list.push(scales(new THREE.SphereGeometry(r2,10,8),color,...b));
+}
+const spike=(h,r=.06)=>new THREE.ConeGeometry(r,h,6);
+function dragonGeo(key,seats){
+  const id=key+seats; if(dragonCache[id]) return dragonCache[id];
+  const d=DRAGONS[key], skin=d.body, belly=new THREE.Color(d.body).lerp(new THREE.Color(0xfff0cc),.45).getHex(), horn=key==='swamp'?0x9a7ad0:0xe8dcc0;
+  const ball=(r,sx,sy,sz)=>new THREE.SphereGeometry(r,18,14).scale(sx,sy,sz);
+  const l=[scales(ball(.56,.95,.82,1.15),skin,0,0,-.4), scales(ball(.46,.9,.78,1.4),skin,0,-.02,.4),
+    scales(ball(.44,.72,.6,1.9),belly,0,-.19,0)];
+  const neck=[[0,.05,-.9,.34],[0,.34,-1.3,.25],[0,.66,-1.52,.19],[0,.88,-1.78,.17],[0,.9,-2.02,.17]];
+  for(let i=1;i<neck.length;i++){ const [x,y,z,r]=neck[i], p=neck[i-1]; limb(l,p.slice(0,3),[x,y,z],p[3],r,skin); limb(l,[0,p[1]-p[3]*.45,p[2]],[0,y-r*.45,z],p[3]*.68,r*.68,belly,false);
+    l.push(scales(spike(.22,.05),d.wing,0,(y+p[1])/2+r+.04,(z+p[2])/2+.04,.5)); }
+  // head: skull, snout, open jaw with teeth, eyes under heavy brows, swept horns
+  l.push(scales(ball(.22,1,.85,1.15),skin,0,.95,-2.12),
+    scales(new THREE.CylinderGeometry(.075,.16,.5,10).rotateX(-Math.PI/2).scale(1.15,.72,1),skin,0,.93,-2.5), scales(ball(.085,1.15,.7,1),skin,0,.94,-2.74),
+    scales(new THREE.CylinderGeometry(.04,.12,.46,8).rotateX(-Math.PI/2).scale(1.2,.5,1),belly,0,.76,-2.42,-.2),
+    piece(B(.1,.015,.36),0x7a1f2b,0,.8,-2.44,-.1));
+  for(const s of [-1,1]){
+    l.push(piece(ball(.055,1,.9,1),0xffd21a,s*.17,1.0,-2.27), piece(B(.012,.075,.012),0x050505,s*.222,1.0,-2.285),
+      scales(B(.09,.05,.22),skin,s*.16,1.075,-2.26,.15,s*.25), piece(S(.022),0x120a08,s*.06,.98,-2.77));
+    limb(l,[s*.13,1.08,-2.02],[s*.27,1.3,-1.72],.07,.045,horn,false); limb(l,[s*.27,1.3,-1.72],[s*.32,1.36,-1.38],.045,.004,horn,false);
+    limb(l,[s*.19,.92,-2.0],[s*.36,.95,-1.76],.045,.004,horn,false);
+    for(let i=0;i<5;i++){ l.push(piece(spike(.085,.018),0xfffbe8,s*(.11-i*.012),.845,-2.3-i*.1,Math.PI)); if(i<4) l.push(piece(spike(.06,.015),0xfffbe8,s*(.095-i*.012),.8,-2.33-i*.1)); }
+  }
+  // tail with a spade tip
+  const tail=[[0,-.02,.85,.32],[0,-.12,1.45,.24],[0,-.22,2.05,.17],[0,-.2,2.6,.11],[0,-.06,3.1,.07],[0,.12,3.5,.035]];
+  for(let i=1;i<tail.length;i++){ const [x,y,z,r]=tail[i], p=tail[i-1]; limb(l,p.slice(0,3),[x,y,z],p[3],r,skin); l.push(scales(spike(.2-i*.018,.045),d.wing,0,(y+p[1])/2+(r+p[3])/2+.03,(z+p[2])/2,.6)); }
+  l.push(scales(new THREE.ConeGeometry(.22,.5,4).scale(1,1,.2).rotateX(Math.PI/2),d.wing,0,.18,3.72,-.3));
+  // saddles
+  l.push(piece(ball(.3,1,.35,1.3),0x6b3b1c,0,.44,0), piece(B(.42,.2,.08),0x4a2a14,0,.53,.36,-.2), piece(B(.14,.16,.06),0x4a2a14,0,.52,-.36,.2), piece(new THREE.TorusGeometry(.49,.025,6,28).scale(1,.84,1),0x4a2a14,0,-.02,-.12));
+  for(let n=1;n<seats;n++) l.push(piece(B(.66,.12,.5),0x6b3b1c,0,.46-n*.03,n*.7), piece(B(.48,.2,.08),0x4a2a14,0,.57-n*.03,n*.7+.27), piece(B(.7,.05,.12),d.wing,0,.4-n*.03,n*.7));
+  // one leg, pivoting at the hip
+  const leg=back=>{ const q=[]; const k=back?.2:-.14;
+    q.push(scales(ball(back?.25:.2,.75,1.15,1),skin,0,-.08,0));
+    limb(q,[0,-.12,0],[0,-.45,k],back?.15:.12,.09,skin); limb(q,[0,-.45,k],[0,-.66,-k*.3],.09,.065,skin);
+    q.push(scales(ball(.12,1.15,.5,1.3),skin,0,-.7,-k*.3-.05));
+    for(const x of [-.085,0,.085]) q.push(piece(spike(.16,.032).rotateX(-Math.PI/2),horn,x,-.72,-k*.3-.24));
+    return mergeGeometries(q); };
+  // wing: membrane with scalloped edge, then the bones
+  const shape=new THREE.Shape(); shape.moveTo(0,0); shape.lineTo(1.2,.75); shape.lineTo(2.2,.85); shape.lineTo(3.2,.4);
+  shape.quadraticCurveTo(2.6,.05,2.75,-.75); shape.quadraticCurveTo(2.25,-.45,1.9,-1.15); shape.quadraticCurveTo(1.45,-.7,.95,-1.25); shape.quadraticCurveTo(.6,-.7,0,-.8);
+  const wings=[-1,1].map(side=>{
+    const mem=new THREE.ShapeGeometry(shape,6).rotateX(-Math.PI/2); mem.scale(side,1,1);
+    const q=[], p=(x,z,y=.015)=>[x*side,y,z];
+    limb(q,p(0,0),p(1.2,-.75,.06),.15,.09,skin); limb(q,p(1.2,-.75,.06),p(2.2,-.85,.04),.09,.06,skin);
+    for(const [x,z] of [[3.2,-.4],[2.75,.75],[1.9,1.15]]) limb(q,p(2.2,-.85,.04),p(x,z),.045,.008,skin,false);
+    limb(q,p(1.2,-.75,.06),p(.95,1.25),.04,.008,skin,false); limb(q,p(2.2,-.85,.04),p(2.32,-1.12,.02),.035,.003,horn,false);
+    return {mem,bones:mergeGeometries(q)};
+  });
+  return dragonCache[id]={body:mergeGeometries(l),front:leg(false),back:leg(true),wings};
+}
 function makeDragon(key,seats=1){
-  const d=DRAGONS[key], g=new THREE.Group();
-  const l=[piece(S(.6).scale(1,.75,1.9),d.body,0,0,0), piece(C(.24,.36,1.2,8),d.body,0,.25,-1.35,-1.15), piece(B(.45,.34,.7),d.body,0,.55,-2.1), piece(B(.32,.14,.45),d.body,0,.42,-2.55),
-    piece(S(.07),0xffe14d,-.2,.66,-2.3), piece(S(.07),0xffe14d,.2,.66,-2.3), piece(new THREE.ConeGeometry(.07,.45,6),0xe8dcc0,-.16,.85,-1.95,.8), piece(new THREE.ConeGeometry(.07,.45,6),0xe8dcc0,.16,.85,-1.95,.8),
-    piece(new THREE.ConeGeometry(.34,2.2,8),d.body,0,0,2,Math.PI/2), piece(B(.75,.12,.8),0x6b3b1c,0,.46,0), piece(B(.5,.18,.1),0x6b3b1c,0,.55,.4)];
-  for(const x of [-.4,.4]) l.push(piece(C(.17,.11,.6,6),d.body,x,-.5,.7), piece(B(.24,.1,.4),d.body,x,-.8,.6));
-  for(let i=0;i<6;i++) l.push(piece(new THREE.ConeGeometry(.08,.25,4),d.wing,0,.45-i*.04,.8+i*.4));
-  for(let n=1;n<seats;n++) l.push(piece(B(.66,.12,.5),0x6b3b1c,0,.46-n*.03,n*.7), piece(B(.48,.2,.08),0x6b3b1c,0,.57-n*.03,n*.7+.27), piece(B(.7,.05,.12),d.wing,0,.4-n*.03,n*.7));
-  g.add(new THREE.Mesh(mergeGeometries(l),armorMat));
-  g.wings=[-1,1].map(side=>{
-    const shape=new THREE.Shape(); shape.moveTo(0,0); shape.lineTo(1.4,.7); shape.lineTo(2.9,.2); shape.lineTo(2.2,-.35); shape.lineTo(1.7,-.2); shape.lineTo(1.2,-.85); shape.lineTo(.7,-.5); shape.lineTo(0,-.7);
-    const geo=new THREE.ShapeGeometry(shape).rotateX(-Math.PI/2); geo.scale(side,1,1);
-    const w=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({color:d.wing,side:THREE.DoubleSide})); w.position.set(.45*side,.2,-.2); w.rotation.order='YZX';
-    const bone=(a,b,r)=>{ const m=new THREE.Mesh(C(r*.7,r,1,6),mat(d.body)); between(m,new THREE.Vector3(a[0]*side,0,a[1]),new THREE.Vector3(b[0]*side,0,b[1])); w.add(m); };
-    bone([0,0],[1.4,-.7],.14); bone([1.4,-.7],[2.9,-.2],.1);
-    const claw=new THREE.Mesh(new THREE.ConeGeometry(.08,.35,6),mat(0xe8dcc0)); claw.position.set(2.95*side,-.14,-.2); claw.rotation.x=Math.PI; w.add(claw); w.side=side; g.add(w); return w;
+  const d=DRAGONS[key], geo=dragonGeo(key,seats), g=new THREE.Group();
+  g.add(new THREE.Mesh(geo.body,dragonMat));
+  g.legs=[[-.4,-.55,geo.front],[.4,-.55,geo.front],[-.42,.55,geo.back],[.42,.55,geo.back]].map(([x,z,m])=>{ const o=new THREE.Mesh(m,dragonMat); o.position.set(x,-.2,z); g.add(o); return o; });
+  boneMats[key]=boneMats[key]||new THREE.MeshLambertMaterial({color:d.wing,side:THREE.DoubleSide,transparent:true,opacity:.93});
+  g.wings=[-1,1].map((side,i)=>{
+    const w=new THREE.Group(); w.position.set(.42*side,.22,-.35); w.rotation.order='YZX';
+    w.add(new THREE.Mesh(geo.wings[i].mem,boneMats[key]),new THREE.Mesh(geo.wings[i].bones,dragonMat)); w.side=side; g.add(w); return w;
   });
   scene.add(g); return g;
 }
-const flap=(g,fast)=>{ for(const w of g.wings) w.rotation.z=w.side*(.25+Math.sin(performance.now()/(fast?160:420))*.45); };
+const STAND=.95; // how high a standing dragon's middle is off the ground
+function foldWings(g,dt=1){ for(const w of g.wings){ const k=Math.min(1,dt*6); w.rotation.z+=(w.side*.75-w.rotation.z)*k; w.rotation.y+=(-w.side*1.15-w.rotation.y)*k; } }
+function stepLegs(g,moving){ const t=performance.now()/130; g.legs.forEach((l,i)=>l.rotation.x=moving?Math.sin(t+(i===0||i===3?0:Math.PI))*.45:l.rotation.x*.8); }
+const flap=(g,fast)=>{ for(const w of g.wings){ w.rotation.y=0; w.rotation.z=w.side*(.25+Math.sin(performance.now()/(fast?160:420))*.45); } };
 let dragon=null, dragonKey=null, dragonSeats=0, flying2=false, breathTime=0;
-function dismount(){ flying2=false; grounded=true; for(const k of handles) k.bar.visible=k.rod.visible=false; rig.position.y=heightAt(...headXZ()); if(dragon){ const [x,z]=headXZ(); dragon.position.set(x+5,heightAt(x+5,z)+1,z); } say('Landed'); }
+function dismount(){
+  flying2=false; grounded=true; for(const k of handles) k.bar.visible=k.rod.visible=false;
+  // step off to the side; the dragon stays and then follows you
+  const [x,z]=headXZ();
+  if(dragon){ const side=new THREE.Vector3(2.4,0,0).applyAxisAngle(UP,dragon.rotation.y); rig.position.x+=side.x; rig.position.z+=side.z; rig.updateMatrixWorld(true); }
+  rig.position.y=heightAt(...headXZ()); vel.set(0,0,0); say('Your dragon will follow you');
+}
 const headXZ=()=>{ const p=camera.getWorldPosition(new THREE.Vector3()); return [p.x,p.z]; };
 function hopOff(text){ seatOn=null; vel.set(0,0,0); rig.position.y=heightAt(...headXZ()); say(text||'You hopped off'); }
 function toggleDragon(){
@@ -932,12 +1027,8 @@ function toggleDragon(){
     for(let n=1;n<o.seats;n++) if(!taken.includes(n)){ seatOn={id,seat:n}; vel.set(0,0,0); return say('Riding along! Left stick click to hop off'); }
     return say('That dragon is full');
   }
-  if(!(saddles.includes(saddle)&&dragons[saddle])) saddle=saddles.find(k=>dragons[k])||saddle;
-  if(!saddles.includes(saddle)) return say('No saddle yet. Buy one at the saddle tree in the city!');
-  if(!dragons[saddle]) return say(`Your saddle needs a ${DRAGONS[saddle].name}. Beat the ${areaNames[saddle]} boss for its egg`);
-  const seats=SEATS[tierOf(saddle)-1];
-  if(dragonKey!==saddle || dragonSeats!==seats){ if(dragon) dragon.removeFromParent(); dragon=makeDragon(saddle,seats); dragonKey=saddle; dragonSeats=seats; }
-  flying2=true; vel.set(0,0,0); air.set(0,0,0); grounded=true; wingPrev={}; rig.position.y=heightAt(...headXZ())+PERCH; say(`${DRAGONS[saddle].name}: flap both arms to take off, T-pose to glide`); messageTime=8;
+  if(nearDragon()) return mount();
+  say(dragon?'Get closer to your dragon':'Throw a dragon from the stand at your hut (or pick one in the Y index)');
 }
 // Friends' dragons glide smoothly, and their passengers stay in their seats
 const seatSpot=(d,n)=>{ d.updateMatrixWorld(true); return d.localToWorld(new THREE.Vector3(0,0,n*.7)); };
@@ -961,7 +1052,7 @@ function updateRiders(dt){
 }
 
 // Flight: flap to climb, hold a T-pose to glide, tuck to dive, walk on your wings when landed
-const PERCH=.4, air=new THREE.Vector3();
+const PERCH=1.25, air=new THREE.Vector3();
 let grounded=true, wingPrev={}, wingAngles=[0,0];
 const handles=[0,1].map(()=>{
   const bar=new THREE.Mesh(C(.028,.028,.2,8),mat(0x3a2414)), rod=new THREE.Mesh(C(.012,.012,1,5),mat(0x8a8f99));
@@ -995,17 +1086,24 @@ function fly(dt,L,R){
     const rel=p.clone().sub(camera.position).applyQuaternion(rig.quaternion);
     const right=new THREE.Vector3(-f.z,0,f.x), out=Math.max(.05,rel.dot(right)*side), ahead=rel.dot(f);
     wingAngles[i]=Math.atan2(rel.y+.22,Math.hypot(out,ahead));
-    if(dragon){ const w=dragon.wings[i]; w.rotation.z=side*Math.max(-.75,wingAngles[i]); w.rotation.y=side*Math.max(-.7,Math.min(.7,Math.atan2(ahead,out+.3))); }
+    if(dragon){ const w=dragon.wings[i]; w.rotation.z=side*Math.max(grounded?-.25:-.75,wingAngles[i]); w.rotation.y=side*Math.max(-.7,Math.min(.7,Math.atan2(ahead,out+.3))); }
     if(vy<-.6 && out>.2){ down+=Math.min(4,-vy)/2; if(vy<-1.5 && rel.y>-.45) strong++; }
-    if(grounded && rel.y<-.5){ planted++; walk.sub(p.clone().sub(old).applyQuaternion(rig.quaternion)); }
+    if(grounded && rel.y<-.35){ planted++; walk.sub(p.clone().sub(old).applyQuaternion(rig.quaternion)); }
   });
   const boost=flashTime>0?1.7:1;
   if(grounded){
     if(planted){ walk.y=0; rig.position.addScaledVector(walk,3*boost/planted); }
+    // the left stick walks your dragon where you look
+    const pad=L?.source.gamepad, sx=pad?.axes[2]||0, sy=pad?.axes[3]||0;
+    let stepping=planted>0 && walk.lengthSq()>.00001;
+    if(Math.abs(sx)>.15 || Math.abs(sy)>.15){ rig.position.addScaledVector(look,-sy*7*boost*dt).addScaledVector(new THREE.Vector3(-look.z,0,look.x),sx*5*boost*dt); stepping=true; f.copy(look); }
+    const [nx,nz]=headXZ(); if(caveWall(nx,nz)){ const c=CAVES.find(c=>Math.hypot(nx-c.x,nz-c.z)<13), dx=nx-c.x, dz=nz-c.z, d=Math.hypot(dx,dz), to=d<10.8?9.5:12.1; rig.position.x+=dx/d*to-dx; rig.position.z+=dz/d*to-dz; }
+    stepLegs(dragon,stepping);
     air.set(0,0,0);
     if(strong===2){ grounded=false; air.copy(f).multiplyScalar(4); air.y=5; }
   }
   if(!grounded){
+    for(const l of dragon.legs) l.rotation.x+=(.95-l.rotation.x)*Math.min(1,dt*5);
     air.y+=down*dt*8; air.addScaledVector(f,down*dt*5);
     air.y-=9*dt;
     const sink=-1.1;
@@ -1023,7 +1121,7 @@ function fly(dt,L,R){
   if(rig.position.y>60){ rig.position.y=60; air.y=Math.min(0,air.y); }
   rig.updateMatrixWorld(true);
   const [hx,hz]=headXZ();
-  dragon.position.set(hx,rig.position.y-.3,hz); dragon.rotation.y=Math.atan2(-f.x,-f.z); dragon.updateMatrixWorld(true);
+  dragon.position.set(hx,rig.position.y-.3,hz); for(const w of dragon.wings) if(!(L&&R)) w.rotation.z=w.side*.3; dragon.rotation.y=Math.atan2(-f.x,-f.z); dragon.updateMatrixWorld(true);
   hs.forEach((h,i)=>{
     const k=handles[i]; k.bar.visible=k.rod.visible=!!h; if(!h) return;
     const hand=h.c.getWorldPosition(new THREE.Vector3());
@@ -1033,12 +1131,10 @@ function fly(dt,L,R){
   breathTime-=dt;
   const rp=R?.source.gamepad;
   if(rp?.buttons[0]?.pressed && breathTime<=0){
-    breathTime=.12;
-    const aim=camera.getWorldDirection(new THREE.Vector3()), mouth=dragon.position.clone().addScaledVector(f,2.7); mouth.y+=.45;
-    for(let i=0;i<5;i++){ const m=box(.25,.25,.25,DRAGONS[dragonKey].breath,mouth.x,mouth.y,mouth.z); m.material=new THREE.MeshBasicMaterial({color:DRAGONS[dragonKey].breath}); dust.push({mesh:m,life:.7,v:aim.clone().multiplyScalar(17+Math.random()*6).add(new THREE.Vector3(Math.random()*5-2.5,Math.random()*5-2,Math.random()*5-2.5))}); }
-    const lv=dragonLevel(dragonKey);
-    for(let i=enemies.length-1;i>=0;i--){ const e=enemies[i], to=e.mesh.position.clone(); to.y+=1; to.sub(mouth); if(to.length()<18+lv && to.angleTo(aim)<.4){ hurtEnemy(i,2*(1+.25*(lv-1))); if(!enemies.includes(e)) dragonKill(dragonKey,e.boss?5:1); } }
-    tone(90,.15,'sawtooth',.12,0,50);
+    breathTime=POWER_WAIT[dragonKey];
+    const aim=camera.getWorldDirection(new THREE.Vector3()), mouth=dragon.position.clone().addScaledVector(f,2.85); mouth.y+=.85;
+    dragonPower(dragonKey,mouth,aim,1+.25*(dragonLevel(dragonKey)-1),true);
+    send({type:'breath',id:myId,key:dragonKey,p:mouth.toArray(),d:aim.toArray()});
   }
 }
 // Saddle tree: unlock a saddle once with rifts, then buy it with coins
@@ -1128,9 +1224,9 @@ function tryIndex(tip){
   const p=dino.worldToLocal(tip.clone());
   if(Math.abs(p.z)>.2 || Math.abs(p.x)>.68 || p.y<-.3 || p.y>.3) return false;
   const [key,d]=Object.entries(DRAGONS)[Math.max(0,Math.min(4,Math.round(p.x/.27)+2))];
-  if(!dragons[key]) say(`No ${d.name} yet. Beat the ${areaNames[key]} boss for its egg`);
+  if(!dragons[key]) say(`No ${d.name} yet. Beat the mother in the ${areaNames[key]} cave for its egg`);
   else if(!tierOf(key)) say(`Buy a ${d.name} saddle at the saddle tree first`);
-  else { saddle=key; if(flying2) dismount(); save(); paintTree(); openIndex(); say(`${d.name} picked. Click the left stick to fly`); }
+  else { saddle=key; if(flying2) dismount(); if(!dragon){ const [x,z]=headXZ(); deploy(key,x+4,z); } else deploy(key,dragon.position.x,dragon.position.z); save(); paintTree(); openIndex(); say(`${d.name} is out. Grip near it to ride`); }
   return true;
 }
 const areaNames={forest:'Forest',desert:'Desert',snow:'Snow',lava:'Lava',swamp:'Swamp'};
@@ -1457,7 +1553,7 @@ const dragonLevel=k=>Math.min(10,1+Math.floor((dragons[k]?.xp||0)/5));
 function dragonKill(k,n){
   if(!dragons[k]) return;
   const was=dragonLevel(k); dragons[k].xp+=n;
-  if(dragonLevel(k)>was){ sfx.level(); say(`Your ${DRAGONS[k].name} reached level ${dragonLevel(k)}! Its breath is stronger`); }
+  if(dragonLevel(k)>was){ sfx.level(); say(`Your ${DRAGONS[k].name} reached level ${dragonLevel(k)}! Its power is stronger`); }
   save();
 }
 const hatchery=new THREE.Group(); hatchery.position.set(HATCH.x,0,HATCH.z); scene.add(hatchery);
@@ -1666,7 +1762,257 @@ function endCine(){
   say(`Grab your egg at the end of the belt, then take it to the ${NEST_NAMES[c.egg.key]}`); messageTime=10; save();
 }
 
-renderer.xr.addEventListener('sessionstart',()=>{ spawnAtHut(); returnEggs(); });
+// ---------- Dragon powers ----------
+const fx=[];
+const glowTex=(()=>{ const c=document.createElement('canvas'); c.width=c.height=64; const g=c.getContext('2d'), r=g.createRadialGradient(32,32,2,32,32,31);
+  r.addColorStop(0,'rgba(255,255,255,1)'); r.addColorStop(.45,'rgba(255,255,255,.55)'); r.addColorStop(1,'rgba(255,255,255,0)'); g.fillStyle=r; g.fillRect(0,0,64,64); return new THREE.CanvasTexture(c); })();
+function puff(pos,vel,life,colors,size,grow,add=true){ // a soft glowing particle that changes colour as it ages
+  const s=new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex,color:colors[0],transparent:true,depthWrite:false,blending:add?THREE.AdditiveBlending:THREE.NormalBlending}));
+  s.position.copy(pos); s.scale.setScalar(size); scene.add(s); let t=0;
+  fx.push(dt=>{ t+=dt; const k=t/life; s.position.addScaledVector(vel,dt); vel.multiplyScalar(1-dt*1.4); s.scale.setScalar(size*(1+k*grow));
+    s.material.color.setHex(colors[Math.min(colors.length-1,k*colors.length|0)]); s.material.opacity=Math.max(0,1-k*k);
+    if(k<1) return false; scene.remove(s); s.material.dispose(); return true; });
+}
+const V=(x,y,z)=>new THREE.Vector3(x,y,z), rnd=(a=1)=>(Math.random()-.5)*2*a;
+const wipeGroup=g=>{ scene.remove(g); g.traverse(o=>{ if(o.geometry){ o.geometry.dispose(); o.material.dispose(); } }); };
+function hurtBy(e,n,key,mine){
+  if(!mine) return;
+  const i=enemies.indexOf(e); if(i<0) return;
+  hurtEnemy(i,n); if(!enemies.includes(e)) dragonKill(key,e.boss?5:1);
+}
+// Zone powers: who gets caught depends on whether the dragon is yours
+const caught=(mine,test)=>mine?enemies.filter(e=>test(e.mesh.position)):army.filter(a=>test(a.mesh.position));
+const hurtMe=(n)=>{ if(shield>0) return; hp-=n; say('A rival dragon attacked you!'); };
+const POWER_WAIT={forest:3,desert:4,snow:4,lava:.11,swamp:6};
+const POWER_HINT={forest:'thorns erupt from the ground',desert:'opens a sand pit',snow:'traps enemies in ice',lava:'breathes fire',swamp:'turns enemies to shadow'};
+function dragonPower(key,mouth,aim,mult,mine){
+  const flat=V(aim.x,0,aim.z).normalize();
+  const cone=(p,len=22,ang=.55)=>{ const to=V(p.x-mouth.x,0,p.z-mouth.z); return to.length()<len && to.angleTo(flat)<ang; };
+  const spot=V(mouth.x,0,mouth.z).addScaledVector(flat,8); spot.y=heightAt(spot.x,spot.z);
+  const within=r=>p=>Math.hypot(p.x-spot.x,p.z-spot.z)<r;
+  if(!mine){ const me=camera.getWorldPosition(new THREE.Vector3()); if(key==='lava'?cone(me,16,.35)&&Math.random()<.1:(key==='forest'||key==='desert')?within(6.5)(me):cone(me,18)) hurtMe(key==='lava'?4:15); }
+  if(key==='lava'){
+    for(let i=0;i<6;i++) puff(mouth.clone(),aim.clone().multiplyScalar(19+Math.random()*9).add(V(rnd(3.5),rnd(2.5)+.6,rnd(3.5))),.55+Math.random()*.35,[0xfff2b0,0xffc030,0xff6a10,0xc22405,0x3a2a26],.3+Math.random()*.25,4.5);
+    for(const e of caught(mine,p=>{ const to=V(p.x,p.y+1,p.z).sub(mouth); return to.length()<18 && to.angleTo(aim)<.42; })){ if(mine) hurtBy(e,2*mult,key,true); else e.hp-=.6; }
+    tone(75+Math.random()*30,.18,'sawtooth',.13,0,45);
+  }
+  if(key==='forest'){
+    const g=new THREE.Group(); g.position.copy(spot); scene.add(g);
+    const list=[]; for(let i=0;i<110;i++){ const a=i*2.4, r=Math.sqrt(i/110)*6, h=.5+Math.random()*1.3, x=Math.cos(a)*r, z=Math.sin(a)*r, y=heightAt(spot.x+x,spot.z+z)-spot.y;
+      list.push(piece(new THREE.ConeGeometry(.09,h,5).translate(0,h/2,0),i%3?0x3f7a25:0x6b4a2b,x,y-.05,z,rnd(.35),rnd(.35)));
+      if(i%4===0) list.push(piece(new THREE.ConeGeometry(.05,h*.5,3).translate(0,h*.3,0),0x9dff5a,x+.1,y,z,rnd(.9),rnd(.9))); }
+    const m=new THREE.Mesh(mergeGeometries(list),natureMat); g.add(m); m.scale.y=.01;
+    let t=0, tick=0; tone(120,.5,'square',.2,0,600);
+    fx.push(dt=>{ t+=dt; tick-=dt; m.scale.y=Math.max(.01,Math.min(1,t*4,(6-t)*3));
+      if(tick<=0){ tick=.4; for(const e of caught(mine,within(6.5))){ if(mine){ e.stuck=Math.max(e.stuck||0,.45); hurtBy(e,2*mult,key,true); } else e.hp-=1; } }
+      if(t<6) return false; wipeGroup(g); return true; });
+  }
+  if(key==='desert'){
+    const g=new THREE.Group(); g.position.copy(spot); scene.add(g);
+    const disc=(r,color,y,o=1)=>{ const geo=new THREE.CircleGeometry(r,36).rotateX(-Math.PI/2), p=geo.attributes.position;
+      for(let i=0;i<p.count;i++) p.setY(i,heightAt(spot.x+p.getX(i),spot.z+p.getZ(i))-spot.y+y);
+      const m=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({color,transparent:o<1,opacity:o,depthWrite:false})); g.add(m); return m; };
+    disc(6.5,0xd9b466,.06); disc(4.6,0xb8924a,.09); disc(2.8,0x8a6a34,.12); disc(1.2,0x4a3618,.15);
+    let t=0, tick=0; tone(90,1.2,'sawtooth',.18,0,50);
+    fx.push(dt=>{ t+=dt; tick-=dt; g.scale.set(Math.min(1,t*3),1,Math.min(1,t*3));
+      for(let i=0;i<3;i++){ const a=t*4+i*2.1+Math.random(), r=1+Math.random()*5; puff(V(spot.x+Math.cos(a)*r,spot.y+.2,spot.z+Math.sin(a)*r),V(-Math.sin(a)*4-Math.cos(a)*2,.4,Math.cos(a)*4-Math.sin(a)*2),.6,[0xe8c878,0xc9962f],.35,1.5,false); }
+      const hit=tick<=0; if(hit) tick=.4;
+      for(const e of caught(mine,within(6.5))){
+        if(mine){ e.stuck=.3; e.sink=Math.min(1.2,(e.sink||0)+dt*.5); e.mesh.position.y=heightAt(e.mesh.position.x,e.mesh.position.z)-e.sink*e.mesh.scale.x*.8; if(hit) hurtBy(e,1.6*mult,key,true); }
+        else if(hit) e.hp-=1; }
+      if(t<6) return false; for(const e of enemies) e.sink=0; wipeGroup(g); return true; });
+  }
+  if(key==='snow'){
+    for(let i=0;i<40;i++) puff(mouth.clone(),aim.clone().multiplyScalar(16+Math.random()*14).add(V(rnd(6),rnd(4),rnd(6))),.7,[0xffffff,0xbff0ff,0x7fd0ff],.25,3);
+    tone(1800,.6,'triangle',.18,0,500);
+    for(const e of caught(mine,p=>cone(p,20))){
+      const s=e.mesh.scale.x, g=new THREE.Group(); g.position.copy(e.mesh.position); scene.add(g);
+      const ice=(r,h,x,z,tilt,o)=>{ const m=new THREE.Mesh(new THREE.OctahedronGeometry(1),new THREE.MeshStandardMaterial({color:0xaee8ff,emissive:0x2a6a88,transparent:true,opacity:o,roughness:.1,metalness:.3,flatShading:true,depthWrite:false})); m.scale.set(r*s,h*s,r*s); m.position.set(x*s,h*s*.75,z*s); m.rotation.set(tilt*z,Math.random()*3,-tilt*x); g.add(m); };
+      ice(.75,1.35,0,0,0,.45); for(let i=0;i<6;i++){ const a=i*1.05; ice(.2,.45+Math.random()*.4,Math.cos(a)*.65,Math.sin(a)*.65,.7,.7); }
+      if(mine){ if(!e.boss) e.stuck=5; }
+      let t=0;
+      fx.push(dt=>{ t+=dt; const alive=(mine?enemies:army).includes(e); g.scale.setScalar(Math.min(1,.3+t*5));
+        if(t<5 && alive) return false;
+        for(let i=0;i<10;i++) puff(V(g.position.x+rnd(.6),g.position.y+Math.random()*2*s,g.position.z+rnd(.6)),V(rnd(5),rnd(3)+2,rnd(5)),.6,[0xffffff,0x9fe0ff],.2,.5);
+        if(alive){ if(mine) hurtBy(e,7*mult,key,true); else e.hp-=4; } tone(2200,.15,'square',.1,0,800); wipeGroup(g); return true; });
+    }
+  }
+  if(key==='swamp'){ // like the Void in Marvel: whoever it touches is left as a black shadow that drifts apart
+    for(let i=0;i<55;i++) puff(mouth.clone(),aim.clone().multiplyScalar(12+Math.random()*18).add(V(rnd(7),rnd(3),rnd(7))),1,[0x1a0830,0x0a0314,0x000000],.7,3.5,false);
+    tone(55,1.8,'sawtooth',.3,0,28); tone(420,1.4,'sine',.12,0,60);
+    for(const e of caught(mine,p=>cone(p,20))){
+      if(mine && e.boss){ hurtBy(e,e.max*.18*Math.min(1.6,mult),key,true); continue; }
+      const black=new THREE.MeshBasicMaterial({color:0x000000,transparent:true,opacity:.96}), ghost=e.mesh.clone(true);
+      ghost.traverse(o=>{ if(o.isSprite) o.visible=false; else if(o.material) o.material=black; }); scene.add(ghost);
+      const at=ghost.position.clone(), s=ghost.scale.x;
+      if(mine) hurtBy(e,9999,key,true); else e.hp=0;
+      let t=0;
+      fx.push(dt=>{ t+=dt; const k=Math.max(0,(t-.9)/1.3);
+        ghost.scale.set(s*(1-k*.8),s*(1+k*1.6),s*(1-k*.8)); ghost.position.y=at.y+k*.7; black.opacity=.96*(1-k);
+        if(Math.random()<.5) puff(V(at.x+rnd(.35),at.y+Math.random()*1.7*s,at.z+rnd(.35)),V(rnd(.4),1.2,rnd(.4)),1.1,[0x14061f,0x000000],.35,1.5,false);
+        if(t<2.2) return false; scene.remove(ghost); black.dispose(); return true; });
+    }
+  }
+}
+
+// ---------- Caves and mother dragons ----------
+const MOTHER={forest:{hp:90,dmg:14},desert:{hp:160,dmg:18},snow:{hp:240,dmg:22},lava:{hp:330,dmg:26},swamp:{hp:450,dmg:30}};
+const CAVE_STYLE={forest:[0x5b6652,0x3f8f3a],desert:[0xb8895a,0xe8dcc0],snow:[0xbfd8ea,0xeaffff],lava:[0x2e2220,0xff5a12],swamp:[0x26202f,0xa64dff]};
+for(const c of CAVES){
+  const [stone,accent]=CAVE_STYLE[c.key], open=Math.atan2(-c.z,-c.x), list=[], glow=[];
+  const rock=(r,color,x,y,z,sy=1)=>{ const g=scales(new THREE.DodecahedronGeometry(r,0).scale(1,sy,1),color,x,y,z); list.push(g); };
+  const gap=a=>Math.abs(Math.atan2(Math.sin(a-open),Math.cos(a-open)));
+  // a dome of boulders with the mouth facing the middle of the map
+  for(let row=0;row<6;row++){ const el=row/6*Math.PI*.47, r=11*Math.cos(el), y=10*Math.sin(el), n=Math.max(8,Math.round(r*2.6));
+    for(let i=0;i<n;i++){ const a=(i+row*.5)/n*Math.PI*2; if(row<4 && gap(a)<.75-row*.08) continue; rock(2+Math.random()*.7,stone,Math.cos(a)*r,y+Math.random()*.5,Math.sin(a)*r,.9); } }
+  rock(3.6,stone,0,10.3,0,.55);
+  for(let i=0;i<34;i++){ // decorations in the zone's theme
+    const a=Math.random()*Math.PI*2; if(gap(a)<1) continue;
+    const r=8.4+Math.random(), x=Math.cos(a)*r, z=Math.sin(a)*r;
+    if(c.key==='forest'){ list.push(piece(new THREE.CylinderGeometry(.06,.04,3+Math.random()*2,5),accent,x,5.5,z)); rock(.6,accent,x*1.02,.3,z*1.02,.4); }
+    if(c.key==='desert'){ list.push(piece(new THREE.TorusGeometry(.7,.09,6,10,Math.PI),accent,x*.8,.05,z*.8,0,rnd(.3)), piece(new THREE.SphereGeometry(.25,8,6),accent,x*.72,.2,z*.72)); }
+    if(c.key==='snow'){ list.push(piece(new THREE.ConeGeometry(.22,1.2+Math.random()*1.6,6),accent,x*.85,6.4+Math.random(),z*.85,Math.PI)); rock(.5,accent,x,.2,z,.5); }
+    if(c.key==='lava'){ const g=new THREE.CircleGeometry(.4+Math.random()*.7,9).rotateX(-Math.PI/2); g.translate(x*.85,.07,z*.85); glow.push(g.toNonIndexed()); rock(.7,0x1a1210,x,.4,z); }
+    if(c.key==='swamp'){ const g=new THREE.OctahedronGeometry(.25).scale(1,2.6,1); g.rotateZ(rnd(.5)); g.translate(x*.95,.6+Math.random()*3,z*.95); glow.push(g.toNonIndexed()); }
+  }
+  const cave=new THREE.Mesh(mergeGeometries(list),natureMat); cave.position.set(c.x,c.y,c.z); scene.add(cave);
+  if(glow.length){ const m=new THREE.Mesh(mergeGeometries(glow),new THREE.MeshBasicMaterial({color:accent})); m.position.copy(cave.position); scene.add(m); }
+  // her nest of eggs at the back
+  const nx=c.x-Math.cos(open)*6.5, nz=c.z-Math.sin(open)*6.5, nest=new THREE.Mesh(new THREE.TorusGeometry(1.1,.35,6,14).rotateX(Math.PI/2),mat(0x5a3b22)); nest.position.set(nx,c.y+.25,nz); scene.add(nest);
+  for(let i=0;i<3;i++){ const m=eggModel(c.key); m.position.set(nx+Math.cos(i*2.1)*.45,c.y+.4,nz+Math.sin(i*2.1)*.45); m.scale.setScalar(1.4); scene.add(m); }
+  const sign=label(`${DRAGONS[c.key].name.toUpperCase()} CAVE`,'mother dragon inside',3.6); sign.position.set(c.x+Math.cos(open)*13,c.y+4.2,c.z+Math.sin(open)*13); sign.rotation.y=Math.atan2(Math.cos(open),Math.sin(open)); scene.add(sign);
+}
+function spawnMother(c){
+  const g=new THREE.Group(), body=makeDragon(c.key); g.add(body); body.position.y=STAND; body.rotation.y=Math.PI; foldWings(body);
+  g.scale.setScalar(1.9); g.position.set(c.x,c.y,c.z); scene.add(g);
+  const m=MOTHER[c.key], e={mesh:g,body,mother:c.key,boss:'mother-'+c.key,name:`Mother ${DRAGONS[c.key].name}`,hp:m.hp,max:m.hp,dmg:m.dmg,size:2,speed:2,xp:m.hp*4,coins:m.hp*2,cool:3,home:V(c.x,0,c.z),goal:V(c.x,0,c.z),aggro:false,think:0,sight:22};
+  addBar(g); g.children.filter(o=>o.isSprite).forEach(o=>o.userData.high=1); enemies.push(e); say(`${e.name} is guarding her eggs!`);
+}
+function updateMothers(dt,feet){
+  for(const c of CAVES){
+    c.wait=(c.wait||0)-dt;
+    if(c.wait<=0 && !enemies.some(e=>e.mother===c.key) && Math.hypot(feet.x-c.x,feet.z-c.z)<45) spawnMother(c);
+  }
+}
+function motherThink(e,feet,dt){
+  const p=e.mesh.position, c=CAVES.find(c=>c.key===e.mother), dx=feet.x-p.x, dz=feet.z-p.z, far=Math.hypot(dx,dz);
+  const see=far<e.sight && !isSafe(feet.x,feet.z);
+  let moving=false;
+  if(see){
+    let turn=Math.atan2(dx,dz)-e.mesh.rotation.y; e.mesh.rotation.y+=Math.atan2(Math.sin(turn),Math.cos(turn))*Math.min(1,dt*3);
+    if(far>7 && Math.hypot(p.x+dx/far-c.x,p.z+dz/far-c.z)<7){ p.x+=dx/far*e.speed*dt; p.z+=dz/far*e.speed*dt; moving=true; }
+    if(far<4.5) hp-=e.dmg*.4*dt; // bite
+    e.cool-=dt;
+    if(e.cool<.9 && !e.warned){ e.warned=true; tone(70,.9,'sawtooth',.3,0,160); } // roar before she attacks
+    if(e.cool<=0){
+      e.cool=4; e.warned=false;
+      const dir=V(dx,0,dz).normalize(), mouth=V(p.x,p.y+3.4,p.z).addScaledVector(dir,4.5);
+      const colors=[0xffffff,DRAGONS[e.mother].breath,DRAGONS[e.mother].body,0x201418], to=V(feet.x,feet.y+.8,feet.z).sub(mouth).normalize();
+      for(let i=0;i<60;i++) puff(mouth.clone(),to.clone().multiplyScalar(8+Math.random()*16).add(V(rnd(3),rnd(2),rnd(3))),.9,colors,.45,3.5,e.mother!=='swamp');
+      if(far<18 && shield<=0) hp-=e.dmg;
+    }
+  }
+  p.y=heightAt(p.x,p.z); stepLegs(e.body,moving);
+}
+function motherReward(e){
+  const key=e.mother, c=CAVES.find(c=>c.key===key); c.wait=180; coins+=e.coins; rifts+=10;
+  let text=`${e.name} defeated! +${e.coins} coins, +10 rifts`;
+  if(!dragons[key] && !eggs.some(g=>g.key===key)){ addEgg({key,ready:false,x:e.mesh.position.x,z:e.mesh.position.z}); text=`She dropped a ${DRAGONS[key].name.replace(' Dragon','')} egg! Grab it with grip`; }
+  say(text); messageTime=9; save();
+}
+
+// ---------- Your dragons: the stand at your hut, throwing, riding and following ----------
+const stand=new THREE.Group(); scene.add(stand);
+{ const table=new THREE.Mesh(mergeGeometries([piece(B(2.5,.08,.6),0x6b4423,0,.62,0), piece(B(.1,.62,.5),0x4a2f1c,-1.15,.31,0), piece(B(.1,.62,.5),0x4a2f1c,1.15,.31,0),
+    ...[0,1,2,3,4].map(i=>piece(C(.17,.19,.06,14),0x8d8a86,(i-2)*.48,.69,0))]),natureMat); stand.add(table);
+  const sign=label('YOUR DRAGONS','grip one and throw it',1.3); sign.position.set(0,1.75,-.25); stand.add(sign); }
+let minis=[], miniSig=null, heldMini=null;
+function placeStand(){
+  const h=HUTS[[...myId].reduce((t,c)=>t+c.charCodeAt(0),0)%8], ry=Math.atan2(-h.x,-h.z);
+  const p=V(-3.2,0,4.4).applyAxisAngle(UP,ry); stand.position.set(h.x+p.x,0,h.z+p.z); stand.position.y=heightAt(stand.position.x,stand.position.z); stand.rotation.y=ry; stand.updateMatrixWorld(true);
+}
+function refreshStand(){
+  const sig=Object.keys(dragons).sort().join(); if(sig===miniSig) return; miniSig=sig;
+  for(const m of minis) m.obj.removeFromParent(); minis=[]; heldMini=null;
+  Object.keys(DRAGONS).forEach((key,i)=>{
+    const home=V((i-2)*.48,.83,0);
+    let obj;
+    if(dragons[key]){ obj=makeDragon(key); obj.scale.setScalar(.11); foldWings(obj); obj.rotation.y=Math.PI; minis.push({key,obj,home,v:null}); }
+    else { obj=label('?','',.3); minis.push({key,obj,home,locked:true}); }
+    obj.position.copy(home); stand.add(obj);
+  });
+}
+function deploy(key,x,z){ // a thrown miniature bursts into the full dragon
+  const seats=SEATS[tierOf(key)-1]||1;
+  if(dragon) dragon.removeFromParent();
+  dragon=makeDragon(key,seats); dragonKey=key; dragonSeats=seats; if(saddles.includes(key)) saddle=key;
+  const r=Math.hypot(x,z); if(r>RADIUS-4){ x*=(RADIUS-4)/r; z*=(RADIUS-4)/r; }
+  dragon.position.set(x,heightAt(x,z)+STAND,z); foldWings(dragon);
+  const [px,pz]=headXZ(); dragon.rotation.y=Math.atan2(px-x,pz-z)+Math.PI;
+  for(let i=0;i<30;i++) puff(V(x+rnd(1.2),heightAt(x,z)+Math.random()*2,z+rnd(1.2)),V(rnd(3),1+Math.random()*2,rnd(3)),.9,[0xffffff,DRAGONS[key].breath,DRAGONS[key].wing],.7,2);
+  tone(160,.6,'sawtooth',.25,0,520);
+  say(saddles.includes(key)?`${DRAGONS[key].name}! Grip near it to ride`:`${DRAGONS[key].name}! Buy its saddle at the saddle tree to ride`);
+}
+function mount(){
+  const tier=tierOf(dragonKey);
+  if(!tier) return say(`You need a ${DRAGONS[dragonKey].name} saddle from the saddle tree`);
+  const at=dragon.position.clone(), yaw=dragon.rotation.y, seats=SEATS[tier-1];
+  if(seats!==dragonSeats){ dragon.removeFromParent(); dragon=makeDragon(dragonKey,seats); dragonSeats=seats; dragon.position.copy(at); dragon.rotation.y=yaw; }
+  saddle=dragonKey;
+  const [x,z]=headXZ(); rig.position.x+=at.x-x; rig.position.z+=at.z-z; rig.position.y=heightAt(at.x,at.z)+PERCH; rig.updateMatrixWorld(true);
+  flying2=true; vel.set(0,0,0); air.set(0,0,0); grounded=true; wingPrev={};
+  say(`Flap to fly, T-pose to glide. On the ground use the left stick. Right trigger ${POWER_HINT[dragonKey]}`); messageTime=9;
+}
+const nearDragon=()=>{ if(!dragon) return false; const [x,z]=headXZ(); return Math.hypot(dragon.position.x-x,dragon.position.z-z)<4.3; };
+function grabThings(side,h){
+  if(eggGrip(side,h)) return true;
+  const tip=reachOf(h);
+  if(!heldMini){
+    stand.updateMatrixWorld(true);
+    const m=minis.find(m=>!m.locked && !m.v && m.obj.getWorldPosition(new THREE.Vector3()).distanceTo(tip)<.35);
+    if(m){ heldMini={m,side,trail:[]}; scene.attach(m.obj); buzz(h,.6,80); say(`Throw your ${DRAGONS[m.key].name} onto the ground`); return true; }
+  }
+  if(nearDragon() && !flying2 && !seatOn){ mount(); return true; }
+  return false;
+}
+function miniHome(m){ m.v=null; stand.add(m.obj); m.obj.position.copy(m.home); m.obj.rotation.set(0,Math.PI,0); }
+function updatePets(dt,feet){
+  refreshStand();
+  if(heldMini){
+    const {m,side,trail}=heldMini, h=hands[side];
+    const held=h?.source.gamepad?.buttons[1]?.pressed, p=h?reachOf(h).clone():m.obj.position.clone();
+    // remember the hand's motion relative to you, so walking does not count as throwing
+    trail.push({p:p.clone().sub(rig.position),t:performance.now()}); while(trail.length>2 && performance.now()-trail[0].t>160) trail.shift();
+    if(held){ m.obj.position.copy(p); m.obj.position.y+=.1; }
+    else {
+      const a=trail[0], b=trail[trail.length-1], secs=Math.max((b.t-a.t)/1000,dt), v=b.p.clone().sub(a.p).divideScalar(secs).multiplyScalar(2.2).clampLength(0,14);
+      heldMini=null;
+      if(v.length()<1.2 && m.obj.position.distanceTo(stand.position)<1.9) miniHome(m); else m.v=v;
+    }
+  }
+  for(const m of minis){
+    if(!m.v) continue;
+    m.v.y-=9.8*dt; m.obj.position.addScaledVector(m.v,dt); m.obj.rotation.x+=dt*7;
+    const p=m.obj.position;
+    if(p.y<=heightAt(p.x,p.z)+.12){ deploy(m.key,p.x,p.z); miniHome(m); }
+  }
+  if(!dragon || flying2) return;
+  // off duty: it walks after you
+  const p=dragon.position, dx=feet.x-p.x, dz=feet.z-p.z, far=Math.hypot(dx,dz);
+  let moving=false;
+  if(far>55){ p.x=feet.x-dx/far*6; p.z=feet.z-dz/far*6; }
+  else if(far>5){
+    const step=Math.min(far-5,(far>16?11:4.5)*dt), nx=p.x+dx/far*step, nz=p.z+dz/far*step;
+    p.x=nx; p.z=nz; moving=true;
+    let turn=Math.atan2(-dx,-dz)-dragon.rotation.y; dragon.rotation.y+=Math.atan2(Math.sin(turn),Math.cos(turn))*Math.min(1,dt*6);
+  }
+  const ground=heightAt(p.x,p.z)+STAND; p.y+=(ground-p.y)*Math.min(1,dt*5); if(p.y<ground-.2) p.y=ground;
+  stepLegs(dragon,moving); foldWings(dragon,dt);
+}
+function updateFx(dt){ for(let i=fx.length-1;i>=0;i--) if(fx[i](dt)) fx.splice(i,1); }
+
+placeStand(); refreshStand();
+renderer.xr.addEventListener('sessionstart',()=>{ spawnAtHut(); returnEggs(); placeStand(); });
 reshape(); myLook(); showTrade();
 renderer.setAnimationLoop(()=>{
   const dt=Math.min(clock.getDelta(),.05);
@@ -1674,7 +2020,7 @@ renderer.setAnimationLoop(()=>{
   const head=new THREE.Vector3(); camera.getWorldPosition(head);
   const feet=new THREE.Vector3(head.x,heightAt(head.x,head.z),head.z);
   if(cine){ // watching the egg's journey: the world waits for you
-    runCine(dt); music(); updateEffects(dt); hud.visible=false;
+    runCine(dt); music(); updateEffects(dt); updateFx(dt); hud.visible=false;
     sendTime-=dt;
     if(sendTime<=0 && cine){ sendTime=.1; send({type:'state',hat,coat,drag:null,id:myId,y:cine.home.y,x:cine.feet.x,z:cine.feet.z,ry:0,army:army.map(a=>[a.uid,a.mesh.position.x,a.mesh.position.z,a.mesh.scale.x])}); }
     for(const id in others) others[id].seen=performance.now();
@@ -1698,7 +2044,7 @@ renderer.setAnimationLoop(()=>{
       if(!trigger) h.combo=false;
       const c=pad.buttons[3]?.pressed; if(c&&!h.c3) toggleDragon(); h.c3=c;
     }
-    if(grip&&!h.grip&&!flying2 && !eggGrip(side,h)){
+    if(grip&&!h.grip&&!flying2 && !grabThings(side,h)){
       if(side==='left') grab(h);
       else if(equipped){ stowed=!stowed; say(stowed?'Weapon put away':'Weapon drawn'); }
     }
@@ -1739,7 +2085,6 @@ renderer.setAnimationLoop(()=>{
   else {
     const now=headXZ();
     if(!seatOn && blocked(...now) && !blocked(...before)){ rig.position.x-=now[0]-before[0]; rig.position.z-=now[1]-before[1]; vel.x=vel.z=0; }
-    if(dragon){ flap(dragon,false); for(const w of dragon.wings) w.rotation.y=0; dragon.position.y=heightAt(dragon.position.x,dragon.position.z)+1; }
   }
   // Void Flick: hand above head, moving fast
   if(R){
@@ -1750,7 +2095,7 @@ renderer.setAnimationLoop(()=>{
 
   if(isSafe(feet.x,feet.z)) hp=Math.min(100,hp+15*dt);
   for(let i=enemies.length-1;i>=0;i--) if(enemies[i].mesh.position.distanceTo(feet)>(enemies[i].boss?90:75)){ scene.remove(enemies[i].mesh); enemies.splice(i,1); }
-  updateBosses(feet,dt);
+  updateBosses(feet,dt); updateMothers(dt,feet); updatePets(dt,feet);
   spawnTime-=dt;
   if(spawnTime<=0 && enemies.length<16){ spawnEnemy(); spawnTime=1.5; }
 
@@ -1777,6 +2122,8 @@ renderer.setAnimationLoop(()=>{
   for(let i=army.length-1;i>=0;i--) if(army[i].hp<=0){ burst(army[i].mesh.position,0x4488ff); scene.remove(army[i].mesh); army.splice(i,1); }
   for(const e of enemies){
     if(frozen(e.mesh.position,null) || e===held || flying.includes(e)) continue;
+    if(e.mother){ motherThink(e,feet,dt); continue; }
+    if(e.stuck>0){ e.stuck-=dt; continue; }
     const far=Math.hypot(e.mesh.position.x-feet.x,e.mesh.position.z-feet.z), safe=isSafe(feet.x,feet.z);
     const a=nearest(army,e.mesh.position,6+e.size);
     if(!e.aggro && !safe && (far<e.sight || a)){ e.aggro=true; }
@@ -1807,12 +2154,12 @@ renderer.setAnimationLoop(()=>{
   sendTime-=dt;
   if(sendTime<=0){
     sendTime=.1;
-    send({type:'state',hat,coat,drag:flying2?dragonKey:null,seats:dragonSeats,dy:dragon?.rotation.y||0,air:flying2&&!grounded,ride:seatOn,wa:wingAngles,talk:isTalking(),id:myId,y:rig.position.y,x:feet.x,z:feet.z,ry:Math.atan2(camera.getWorldDirection(new THREE.Vector3()).x,camera.getWorldDirection(new THREE.Vector3()).z),
+    send({type:'state',hat,coat,drag:flying2?dragonKey:null,seats:dragonSeats,dy:dragon?.rotation.y||0,air:flying2&&!grounded,ride:seatOn,pet:!flying2&&dragon?[dragonKey,dragon.position.x,dragon.position.y,dragon.position.z,dragon.rotation.y]:null,wa:wingAngles,talk:isTalking(),id:myId,y:rig.position.y,x:feet.x,z:feet.z,ry:Math.atan2(camera.getWorldDirection(new THREE.Vector3()).x,camera.getWorldDirection(new THREE.Vector3()).z),
       army:army.map(a=>[a.uid,a.mesh.position.x,a.mesh.position.z,a.mesh.scale.x])});
   }
   for(const id in others) if(performance.now()-others[id].seen>4000) drop(id);
   animateFace(mirror,isTalking());
-  drawArms(); updateWeapon(dt); updateTele(dt); updateHatchery(dt,feet);
+  drawArms(); updateWeapon(dt); updateTele(dt); updateHatchery(dt,feet); updateFx(dt);
   music(); updateEffects(dt); for(const a of army) updateBar(a); for(const e of enemies) if(e.boss) updateBar(e);
   if(messageTime<0 && hp>0) save.t=(save.t||0)+dt; if(save.t>5){ save.t=0; save(); }
   drawHud();
