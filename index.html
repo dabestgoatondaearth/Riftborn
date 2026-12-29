@@ -8,7 +8,7 @@
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 </head>
 <body>
-<div id="info">Riftborn v2.3 is a VR game: open it in a Quest headset. Friends type the same room code, press Join, then ENTER VR.<br>
+<div id="info">Riftborn v2.4 is a VR game: open it in a Quest headset. Friends type the same room code, press Join, then ENTER VR.<br>
 <input id="code" maxlength="20" placeholder="room code"> <button id="join">Join</button> <span id="status">Playing solo</span></div>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script type="module">
@@ -25,6 +25,24 @@ renderer.xr.setFramebufferScaleFactor(1.1);
 renderer.xr.setFoveation(.4);
 renderer.toneMapping=THREE.ACESFilmicToneMapping; renderer.toneMappingExposure=1.22;
 document.body.append(renderer.domElement, VRButton.createButton(renderer));
+THREE.ShaderChunk.fog_pars_vertex=`#ifdef USE_FOG
+varying float vFogDepth; varying vec3 vFogW;
+#endif`;
+THREE.ShaderChunk.fog_vertex=`#ifdef USE_FOG
+vFogDepth=-mvPosition.z; vFogW=transpose(mat3(viewMatrix))*mvPosition.xyz;
+#endif`;
+THREE.ShaderChunk.fog_pars_fragment=`#ifdef USE_FOG
+uniform vec3 fogColor; uniform float fogNear; uniform float fogFar; varying float vFogDepth; varying vec3 vFogW;
+#endif`;
+THREE.ShaderChunk.fog_fragment=`#ifdef USE_FOG
+{ float dist=length(vFogW); vec3 dir=vFogW/max(dist,.001), world=cameraPosition+vFogW;
+  float base=length(world.xz)<60.?-.6:-8.6;
+  float thick=.0045+.015*exp(-max(world.y-base,0.)*.75);
+  float amount=max((1.-exp(-max(dist-9.,0.)*thick))*.88, smoothstep(fogNear,fogFar,dist));
+  float toSun=pow(max(dot(dir,vec3(.9156,.2747,.3052)),0.),6.);
+  vec3 air=mix(fogColor,vec3(1.,.73,.45),toSun*.8);
+  gl_FragColor.rgb=mix(gl_FragColor.rgb,air,amount); }
+#endif`;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x1b1638);
 scene.fog = new THREE.Fog(0xb58a86, 45, 220);
@@ -77,11 +95,16 @@ function textured(m,{mode='auto',scale=.55,bump=.035,tex=detailTex,local=false,c
         vec4 t=texture2D(uDetail,p.zy)*bw.x+texture2D(uDetail,p.xz)*bw.y+texture2D(uDetail,p.xy)*bw.z;
         surfH=${pick};
         diffuseColor.rgb*=${cracks?'.5+surfH*.95':'.3+surfH*1.35'};
+        float fine=texture2D(uDetail,p.xz*4.7+p.yy*3.3).g, broad=texture2D(uDetail,p.xz*.11+p.yy*.07).b;
+        diffuseColor.rgb*=(.66+fine*.66)*(.7+broad*.6); surfH+=fine*.35;
         ${cracks?'diffuseColor.rgb=mix(diffuseColor.rgb,vColor*.9,.7*smoothstep(.4,.6,min(vColor.r,vColor.b)));':''} }`)
       .replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
       ${cracks?`{ float hot=step(vColor.g*2.3,vColor.r)*step(vColor.b*1.6,vColor.r)*step(vColor.r,.2);
         float line=texture2D(uDetail,vSurfP.xz*.07).g;
-        totalEmissiveRadiance+=vec3(1.,.24,.02)*hot*smoothstep(.4,.2,line)*1.6; }`:''}`)
+        totalEmissiveRadiance+=vec3(1.,.24,.02)*hot*smoothstep(.4,.2,line)*1.6;
+        float snowy=smoothstep(.45,.6,min(vColor.r,vColor.b)); vec2 cell=floor(vSurfP.xz*22.);
+        float spark=fract(sin(dot(cell,vec2(12.9898,78.233)))*43758.5453), turn=fract(spark*91.7+dot(cameraPosition.xz,vec2(.9,1.3)));
+        totalEmissiveRadiance+=vec3(1.,.93,.82)*snowy*step(.985,spark)*step(.7,turn)*2.2; }`:''}`)
       .replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
       { vec3 dpx=dFdx(-vViewPosition), dpy=dFdy(-vViewPosition), r1=cross(dpy,normal), r2=cross(normal,dpx);
         float det=dot(dpx,r1);
@@ -120,10 +143,46 @@ const onTrail=(x,z)=>(Math.abs(z)<4 && Math.abs(x)>50 && Math.abs(x)<84) || (Mat
 const nearHut=(x,z,d)=>HUTS.some(h=>Math.hypot(x-h.x,z-h.z)<d);
 const isSafe=(x,z)=>Math.hypot(x,z)<21 || nearHut(x,z,7) || fromHatch(x,z)<13;
 const blocked=(x,z)=>{ const r=Math.hypot(x,z); return fromHatch(x,z)<HOLE || caveWall(x,z) || r>57 && r<76 && !onTrail(x,z); };
+// ---------- Water: a river loop through every zone, plus lakes ----------
+const riverCurve=(()=>{
+  const pts=[], at=(r,deg)=>pts.push(new THREE.Vector3(Math.cos(deg*Math.PI/180)*r,0,Math.sin(deg*Math.PI/180)*r));
+  for(let d=66;d<=384;d+=12) at(52,d);                       // behind every hut in the forest
+  at(60,390.5); at(73,390); at(86,388);                      // gorge down the mountain
+  for(let d=375;d>=78;d-=11){ let off=((d-270)%360+540)%360-180; at(96-13*Math.exp(-((off/28)**2)),d); } // desert, frost, lava, swamp
+  at(87,62); at(73,60); at(60,61);                           // gorge back up
+  return new THREE.CatmullRomCurve3(pts,true,'centripetal');
+})();
+const RIVER_LEN=riverCurve.getLength(), RIVER_N=Math.ceil(RIVER_LEN);
+const waterLevel=r=>-.55-8.1*Math.min(1,Math.max(0,(r-54)/28));
+const riverPts=riverCurve.getSpacedPoints(RIVER_N).slice(0,RIVER_N).map(p=>({x:p.x,z:p.z,y:waterLevel(Math.hypot(p.x,p.z))}));
+const LAKES=[{x:-33,z:-37,r:6},{x:108,z:-14,r:10},{x:-34,z:-108,r:13},{x:-112,z:-34,r:10},{x:-34,z:112,r:12}].map(l=>Object.assign(l,{y:waterLevel(Math.hypot(l.x,l.z))}));
+const wetGrid=new Map();
+for(const p of riverPts) for(let i=-2;i<=2;i++) for(let j=-2;j<=2;j++){ const k=((p.x/8|0)+i)+','+((p.z/8|0)+j); if(!wetGrid.has(k)) wetGrid.set(k,[]); wetGrid.get(k).push(p); }
+// nearest water: how far from its edge (negative means in the water) and how high the surface is
+function water(x,z){
+  let d=99, y=0;
+  for(const p of wetGrid.get((x/8|0)+','+(z/8|0))||[]){ const k=Math.hypot(x-p.x,z-p.z)-3.6; if(k<d){ d=k; y=p.y; } }
+  for(const l of LAKES){ const k=Math.hypot(x-l.x,z-l.z)-l.r; if(k<d){ d=k; y=l.y; } }
+  return {d,y};
+}
+function carve(x,z,ground){
+  const w=water(x,z); if(w.d>9) return ground;
+  if(w.d<=0) return w.y-1.15;
+  const bank=Math.max(ground,w.y+.3), reach=2.6+Math.min(6,Math.max(0,bank-w.y)*.8);
+  if(w.d<1.6) return w.y-1.15+(w.y+.3-w.y+1.15)*ease(w.d/1.6);
+  return w.y+.3+(bank-w.y-.3)*ease((w.d-1.6)/reach) + (ground<w.y+.3?(ground-w.y-.3)*ease((w.d-3)/5):0);
+}
+const BRIDGES=[[52,0],[52,90],[52,180],[52,270],[83,270]].map(([r,deg])=>{ const a=deg*Math.PI/180; return {r,a,c:Math.cos(a),s:Math.sin(a)}; });
+function deckAt(x,z){ // height of a bridge under your feet, or -99
+  for(const b of BRIDGES){ const u=x*b.c+z*b.s-b.r, v=z*b.c-x*b.s;
+    if(Math.abs(u)<7 && Math.abs(v)<2){ const e0=b.ends[0], e1=b.ends[1], t=(u+7)/14; return e0+(e1-e0)*t+Math.sin(t*Math.PI)**2*(b.peak-(e0+e1)/2); } }
+  return -99;
+}
+let boatOn=false;
 function landAt(x,z){
   let y=rawLand(x,z);
   for(const c of CAVES){ const d=Math.hypot(x-c.x,z-c.z); if(d<21) y=c.y+(y-c.y)*ease((d-13)/8); }
-  return y;
+  return carve(x,z,y);
 }
 function rawLand(x,z){
   const r=Math.hypot(x,z), hills=Math.sin(x*.11)*Math.cos(z*.09)*1.5+Math.sin(x*.23+z*.19)*.6;
@@ -160,6 +219,7 @@ for(let i=0;i<gp.count;i++){
   if(r<17) c.set(0x8c7a5c).multiplyScalar(.85+Math.random()*.25);
   else if(onTrail(x,z) || (r<54 && (Math.abs(x)<2 || Math.abs(z)<2))) c.set(0x8a6a48).multiplyScalar(.85+Math.random()*.25);
   else if(r>57 && r<78) c.set(z<0 && Math.abs(z)>Math.abs(x)?0xc9d2dc:0x6e6a66).multiplyScalar(.8+Math.random()*.3);
+  const w=water(x,z); if(w.d<3) c.lerp(new THREE.Color(r>57&&r<78?0x5d5850:areaAt(x,z)===AREAS.lava?0x231410:areaAt(x,z)===AREAS.swamp?0x241f2b:0x8d7a58),1-ease((w.d-1)/2));
   c.toArray(baseColors,i*3);
 }
 groundGeo.setAttribute('color',new THREE.BufferAttribute(baseColors.slice(),3));
@@ -518,7 +578,7 @@ function windy(amount){ // leaves and grass sway in the breeze
 const grassWind=windy(.3);
 function instances(geo,material,list,shade=0){
   // keep trails, the city and hut yards clear
-  list=list.filter(([x,z])=>{ const r=Math.hypot(x,z); return r>19 && !nearHut(x,z,5) && !nearCave(x,z,15) && fromHatch(x,z)>14 && !((Math.abs(x)<4.5 && Math.abs(z)>45 && Math.abs(z)<88)||(Math.abs(z)<4.5 && Math.abs(x)>45 && Math.abs(x)<88)); });
+  list=list.filter(([x,z])=>{ const r=Math.hypot(x,z); return r>19 && water(x,z).d>1.3 && !nearHut(x,z,5) && !nearCave(x,z,15) && fromHatch(x,z)>14 && !((Math.abs(x)<4.5 && Math.abs(z)>45 && Math.abs(z)<88)||(Math.abs(z)<4.5 && Math.abs(x)>45 && Math.abs(x)<88)); });
   const slices=list.length>60?6:1;
   for(let n=0;n<slices;n++){
     const part=slices===1?list:list.filter(([x,z])=>Math.min(5,(Math.atan2(z,x)+Math.PI)/(Math.PI/3)|0)===n);
@@ -598,7 +658,7 @@ const stars=[]; for(let i=0;i<300;i++){ const a=Math.random()*6.28, h=150+Math.r
 const starGeo=new THREE.BufferGeometry(); starGeo.setAttribute('position',new THREE.Float32BufferAttribute(stars,3));
 scene.add(new THREE.Points(starGeo,new THREE.PointsMaterial({color:0xffffff,size:1.4,fog:false})));
 
-const VERSION='2.3', SAVE='riftborn-save'; // keep SAVE the same so progress survives updates
+const VERSION='2.4', SAVE='riftborn-save'; // keep SAVE the same so progress survives updates
 let level=1, xp=0, mana=100, hp=100, message='Train on the yellow dummies!', messageTime=6, wipeWait=0;
 const enemies=[], army=[], dummies=[], shots=[], dust=[];
 
@@ -967,6 +1027,7 @@ function receive(m){
   if(m.type==='state'){
     let o=others[m.id];
     if(!o){ o=others[m.id]={body:avatar(0x8a4a1f),army:new Map()}; say('A rival arrived!'); }
+    if(!!m.boat!==!!o.boat?.visible){ if(!o.boat){ o.boat=boatModel(); o.body.add(o.boat); } o.boat.visible=!!m.boat; }
     o.seen=performance.now(); dress(o.body,m.hat,m.coat);
     const key=Object.hasOwn(DRAGONS,m.drag)?m.drag:null;
     const seats=[1,2,4].includes(m.seats)?m.seats:1, tag=key&&key+seats, spot=new THREE.Vector3(m.x,(m.y||0)-.3,m.z);
@@ -1146,7 +1207,8 @@ function updateTele(dt){
 // ---------- Medieval city and huts, all built from logs and sticks ----------
 const WOOD=0x7a5232, DARK=0x4a3120, THATCH=0xb8934a, STONE=0x8d8a86;
 const log=(x,y,z,h,r=.14,c=WOOD,rx=0,rz=0)=>piece(C(r*.85,r,h,10),c,x,y,z,rx,rz);
-const flame=(x,y,z,parent)=>{ const f=new THREE.Mesh(new THREE.ConeGeometry(.16,.45,7),new THREE.MeshBasicMaterial({color:0xffa331})); f.position.set(x,y,z); parent.add(f); };
+const lamps=[];
+const flame=(x,y,z,parent)=>{ lamps.push([x,y,z,parent]); const f=new THREE.Mesh(new THREE.ConeGeometry(.16,.45,7),new THREE.MeshBasicMaterial({color:0xffa331})); f.position.set(x,y,z); parent.add(f); };
 function build(list,x,z,ry=0){ const m=new THREE.Mesh(mergeGeometries(list),natureMat); m.position.set(x,0,z); m.rotation.y=ry; scene.add(m); return m; }
 function roof(r,h,color,y){ // overlapping layers of straw or shingles with ragged edges
   const out=[];
@@ -1759,7 +1821,7 @@ function updatePunch(dt,L,R){
 // Spawning: everyone gets one of the eight huts
 function spawnAtHut(){
   const h=HUTS[[...myId].reduce((t,c)=>t+c.charCodeAt(0),0)%8];
-  flying2=false; seatOn=null; vel.set(0,0,0); for(const k of handles) k.bar.visible=k.rod.visible=false;
+  flying2=false; seatOn=null; boatOn=false; vel.set(0,0,0); for(const k of handles) k.bar.visible=k.rod.visible=false;
   rig.rotation.y=Math.atan2(h.x,h.z); rig.position.set(h.x,heightAt(h.x,h.z),h.z);
 }
 
@@ -1772,12 +1834,12 @@ for(const [x,z,w,h] of [[24,9,2,.6],[26,11,2,1.3],[28,13,2.5,2.1],[-25,-12,3,1.2
 let gorilla=true, lastKiller=null, lastKilled=0;
 const prev={}, vel=new THREE.Vector3();
 function surface(x,z,y){
-  let top=heightAt(x,z);
+  let top=heightAt(x,z); const deck=deckAt(x,z); if(y>deck-.9) top=Math.max(top,deck);
   for(const r of rocks){ const t=heightAt(r.x,r.z)+r.top; if(Math.abs(x-r.x)<r.half && Math.abs(z-r.z)<r.half && y>t-.5) top=Math.max(top,t); }
   return top;
 }
 function gorillaMove(dt){
-  if(!gorilla || seatOn || flying2) return vel.set(0,0,0);
+  if(!gorilla || seatOn || flying2 || boatOn) return vel.set(0,0,0);
   rig.updateMatrixWorld(true);
   const head=camera.getWorldPosition(new THREE.Vector3());
   const move=new THREE.Vector3(); let touching=0, lift=0;
@@ -1841,7 +1903,7 @@ function drawArms(){
   rig.updateMatrixWorld(true);
   const head=camera.getWorldPosition(new THREE.Vector3()), look=camera.getWorldDirection(new THREE.Vector3());
   look.y=0; look.normalize();
-  const right=new THREE.Vector3(-look.z,0,look.x), long=gorilla&&!seatOn&&!flying2;
+  const right=new THREE.Vector3(-look.z,0,look.x), long=gorilla&&!seatOn&&!flying2&&!boatOn;
   for(const [side,h] of Object.entries(hands)){
     const arm=arms[side]; if(!arm) continue;
     const sx=side==='left'?-1:1;
@@ -2294,6 +2356,7 @@ function deploy(key,x,z){ // a thrown miniature bursts into the full dragon
   say(saddles.includes(key)?`${DRAGONS[key].name}! Grip near it to ride`:`${DRAGONS[key].name}! Buy its saddle at the saddle tree to ride`);
 }
 function mount(){
+  boatOn=false;
   const tier=tierOf(dragonKey);
   if(!tier) return say(`You need a ${DRAGONS[dragonKey].name} saddle from the saddle tree`);
   const at=dragon.position.clone(), yaw=dragon.rotation.y, seats=SEATS[tier-1];
@@ -2352,6 +2415,203 @@ function updatePets(dt,feet){
 function updateFx(dt){ for(let i=fx.length-1;i>=0;i--) if(fx[i](dt)) fx.splice(i,1); }
 
 placeStand(); refreshStand();
+// ---------- Water surface: ripples, mirror reflections of the real world, sun glare ----------
+for(const b of BRIDGES){ // arched plank bridges
+  const at=u=>[b.c*(b.r+u),b.s*(b.r+u)];
+  b.ends=[-7,7].map(u=>heightAt(...at(u))+.1); b.peak=waterLevel(b.r)+2.6;
+  const l=[];
+  for(let i=0;i<28;i++){ const u=-6.75+i*.5, [x,z]=at(u), y=deckAt(x,z);
+    l.push(piece(B(.46,.12,3.9).rotateY(-b.a),i%2?0x7a5232:0x6a4529,x,y-.06,z));
+    if(i%4===1) for(const v of [-1.9,1.9]){ const px=x-b.s*v, pz=z+b.c*v; l.push(piece(C(.07,.09,1,8),0x4a3120,px,y+.45,pz), piece(new THREE.SphereGeometry(.11,8,6),0x4a3120,px,y+.98,pz)); } }
+  for(const v of [-1.9,1.9]){ const pts=[]; for(let u=-6.9;u<=6.9;u+=1.15){ const [x,z]=at(u); pts.push(new THREE.Vector3(x-b.s*v,deckAt(x,z)+.86,z+b.c*v)); }
+    const g=new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts),24,.055,6); g.deleteAttribute('uv'); g.setAttribute('uv',new THREE.BufferAttribute(new Float32Array(g.attributes.position.count*2),2));
+    l.push(piece(g,0x5a3b22,0,0,0)); }
+  const m=new THREE.Mesh(mergeGeometries(l),natureMat); scene.add(m);
+}
+// a tileable picture of ripples, stored as slopes
+const rippleTex=(()=>{ const n=256, c=document.createElement('canvas'); c.width=c.height=n; const g=c.getContext('2d'), img=g.createImageData(n,n);
+  const waves=Array.from({length:36},()=>{ let i=0,j=0; while(!i&&!j){ i=Math.round((Math.random()-.5)*18); j=Math.round((Math.random()-.5)*18); } return [i,j,Math.random()*6.28,1/Math.hypot(i,j)]; });
+  for(let y=0;y<n;y++) for(let x=0;x<n;x++){ let dx=0, dy=0; for(const [i,j,ph,a] of waves){ const c=Math.cos((i*x+j*y)/n*6.2832+ph)*a; dx+=c*i; dy+=c*j; }
+    const o=(y*n+x)*4; img.data[o]=128+dx*17; img.data[o+1]=128+dy*17; img.data[o+2]=255; img.data[o+3]=255; }
+  g.putImageData(img,0,0); const t=new THREE.CanvasTexture(c); t.wrapS=t.wrapT=THREE.RepeatWrapping; t.anisotropy=8; return t; })();
+const SUN_DIR=new THREE.Vector3(30,9,10).normalize();
+const blankCube=new THREE.CubeTexture();
+const waterMat=new THREE.ShaderMaterial({ fog:true, transparent:true, side:THREE.DoubleSide,
+  uniforms:Object.assign(THREE.UniformsUtils.clone(THREE.UniformsLib.fog),{uTime:windTime,uRipple:{value:rippleTex},uSun:{value:SUN_DIR},
+    uEnvA:{value:blankCube},uEnvB:{value:blankCube},uPosA:{value:new THREE.Vector3()},uPosB:{value:new THREE.Vector3()},uMix:{value:0},uReady:{value:0}}),
+  vertexShader:`
+  #include <fog_pars_vertex>
+  attribute vec3 tint; attribute float lava; attribute float edge; varying vec3 vTint; varying float vLava; varying float vEdge; varying vec3 vW;
+  void main(){ vTint=tint; vLava=lava; vEdge=edge; vec4 w=modelMatrix*vec4(position,1.); vW=w.xyz; vec4 mvPosition=viewMatrix*w; gl_Position=projectionMatrix*mvPosition;
+    #include <fog_vertex>
+  }`,
+  fragmentShader:`
+  #include <common>
+  #include <fog_pars_fragment>
+  uniform float uTime, uMix, uReady; uniform sampler2D uRipple; uniform vec3 uSun, uPosA, uPosB; uniform samplerCube uEnvA, uEnvB;
+  varying vec3 vTint; varying float vLava; varying float vEdge; varying vec3 vW;
+  vec3 mirror(samplerCube env, vec3 probe, vec3 r){ // line the reflection up with where you really are
+    vec3 o=vW-probe; float b=dot(o,r), c=dot(o,o)-2500., t=-b+sqrt(max(0.,b*b-c)); vec3 d=o+r*t; return textureCube(env,vec3(-d.x,d.y,d.z)).rgb; }
+  void main(){
+    vec2 p=vW.xz;
+    vec2 a=texture2D(uRipple,p*.11+vec2(uTime*.025,uTime*.012)).rg-.5, b=texture2D(uRipple,p*.29-vec2(uTime*.018,uTime*.038)).rg-.5, f=texture2D(uRipple,p*.83+vec2(-uTime*.06,uTime*.05)).rg-.5;
+    if(vLava>.5){
+      float n=texture2D(uRipple,p*.07+a*.3+vec2(uTime*.01,0.)).r+b.x*.6, crust=smoothstep(.36,.62,n);
+      vec3 hot=mix(vec3(2.1,.55,.04),vec3(.8,.08,.01),smoothstep(.2,.45,n));
+      gl_FragColor=vec4(mix(hot,vec3(.035,.015,.012),crust),1.);
+    } else {
+      vec3 n=normalize(vec3(-(a.x*.3+b.x*.22+f.x*.12),1.,-(a.y*.3+b.y*.22+f.y*.12)));
+      vec3 v=normalize(cameraPosition-vW), r=reflect(-v,n); r.y=abs(r.y)+.01; r=normalize(r);
+      vec3 sky=mix(vec3(.46,.24,.23),vec3(.045,.085,.28),smoothstep(0.,.35,r.y));
+      vec3 refl=sky;
+      if(uReady>.5) refl=mix(mirror(uEnvA,uPosA,r),mirror(uEnvB,uPosB,r),uMix);
+      float fres=.08+.92*pow(1.-max(dot(n,v),0.),4.);
+      vec3 col=mix(vTint,refl,clamp(fres+.18,0.,1.));
+      float s=max(dot(r,uSun),0.);
+      col+=vec3(1.,.62,.3)*(pow(s,900.)*14.+pow(s,90.)*.9+pow(s,8.)*.07); // sun glare and glitter
+      col=mix(col,vec3(.75,.8,.85),smoothstep(.8,1.,vEdge)*smoothstep(.05,.3,f.x+b.x)*.38); // foam along the banks
+      gl_FragColor=vec4(col,mix(.84,.97,fres)*(1.-smoothstep(.93,1.,vEdge)*.5));
+    }
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+    #include <fog_fragment>
+  }`
+});
+const WATER_TINT={Forest:0x0b3b39,Desert:0x0e6672,'Frost Peaks':0x2a6f8c,'Lava Lands':0x000000,'Shadow Swamp':0x1d0e3a};
+function waterGeo(pos,edges,index){
+  const n=pos.length/3, tint=new Float32Array(n*3), lava=new Float32Array(n), c=new THREE.Color();
+  for(let i=0;i<n;i++){ const name=areaAt(pos[i*3],pos[i*3+2]).name; c.setHex(WATER_TINT[name]).toArray(tint,i*3); lava[i]=name==='Lava Lands'?1:0; }
+  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3)); g.setAttribute('tint',new THREE.BufferAttribute(tint,3));
+  g.setAttribute('lava',new THREE.BufferAttribute(lava,1)); g.setAttribute('edge',new THREE.Float32BufferAttribute(edges,1)); g.setIndex(index); return g;
+}
+const waters=[];
+{ // the river, in eight pieces so the headset only draws what you can see
+  const across=[-4.9,-3.4,0,3.4,4.9], per=Math.ceil(RIVER_N/8);
+  for(let s=0;s<8;s++){
+    const pos=[], edges=[], index=[];
+    const from=s*per, to=Math.min(RIVER_N,(s+1)*per);
+    for(let i=from;i<=to;i++){ const p=riverPts[i%RIVER_N], q=riverPts[(i+1)%RIVER_N], o=riverPts[(i-1+RIVER_N)%RIVER_N], tx=q.x-o.x, tz=q.z-o.z, len=Math.hypot(tx,tz);
+      for(const k of across){ pos.push(p.x-tz/len*k,p.y,p.z+tx/len*k); edges.push(Math.abs(k)/4.9); } }
+    for(let i=0;i<to-from;i++) for(let k=0;k<4;k++){ const a=i*5+k; index.push(a,a+1,a+5, a+1,a+6,a+5); }
+    const m=new THREE.Mesh(waterGeo(pos,edges,index),waterMat); m.renderOrder=1; scene.add(m); waters.push(m);
+  }
+  for(const l of LAKES){
+    const pos=[l.x,l.y+.01,l.z], edges=[0], index=[], R=l.r+1.3;
+    for(let i=0;i<=40;i++){ const a=i/40*Math.PI*2; pos.push(l.x+Math.cos(a)*R,l.y+.01,l.z+Math.sin(a)*R); edges.push(1); }
+    for(let i=1;i<=40;i++) index.push(0,i+1,i);
+    const m=new THREE.Mesh(waterGeo(pos,edges,index),waterMat); m.renderOrder=1; scene.add(m); waters.push(m);
+  }
+}
+// reeds, lily pads and wet stones along the banks
+{ const reeds=[], pads=[], stones=[];
+  const add=(list,x,z,y,k)=>list.push([x,z,y,k]);
+  for(let i=0;i<RIVER_N;i+=2){ const p=riverPts[i], q=riverPts[(i+1)%RIVER_N], l=Math.hypot(q.x-p.x,q.z-p.z), side=i%4<2?1:-1, k=side*(3.3+Math.random()*1.4), x=p.x-(q.z-p.z)/l*k, z=p.z+(q.x-p.x)/l*k, name=areaAt(x,z).name;
+    if(deckAt(x,z)>-90) continue;
+    if((name==='Forest'||name==='Shadow Swamp') && i%6<4) add(reeds,x,z,heightAt(x,z),.6+Math.random()*.7);
+    if(name==='Forest' && i%14===0) add(pads,p.x+(x-p.x)*.62,p.z+(z-p.z)*.62,p.y+.025,.5+Math.random()*.5);
+    if(i%6===4) add(stones,x,z,heightAt(x,z),.5+Math.random()); }
+  for(const l of LAKES) for(let i=0;i<34;i++){ const a=i*2.4, x=l.x+Math.cos(a)*l.r, z=l.z+Math.sin(a)*l.r, name=areaAt(x,z).name;
+    if(name!=='Lava Lands' && name!=='Frost Peaks') add(reeds,x,z,heightAt(x,z),.6+Math.random()*.7);
+    if(i%3===0) add(stones,x,z,heightAt(x,z),.6+Math.random());
+    if(i%4===0 && (name==='Forest'||name==='Shadow Swamp')) add(pads,l.x+(x-l.x)*.7,l.z+(z-l.z)*.7,l.y+.035,.5+Math.random()*.6); }
+  const place=(geo,material,list)=>{ for(let n=0;n<6;n++){ const part=list.filter(([x,z])=>Math.min(5,(Math.atan2(z,x)+Math.PI)/(Math.PI/3)|0)===n); if(!part.length) continue;
+    const m=new THREE.InstancedMesh(geo,material,part.length); part.forEach(([x,z,y,k],i)=>{ dummyObj.position.set(x,y,z); dummyObj.rotation.set(0,(x*12.9+z*78.2)%6.28,0); dummyObj.scale.setScalar(k); dummyObj.updateMatrix(); m.setMatrixAt(i,dummyObj.matrix); });
+    scene.add(m); } };
+  place(tuft(.34,.95),foliageMat(grassTex,.05),reeds);
+  place(piece(new THREE.CircleGeometry(.45,14,.35,5.75).rotateX(-Math.PI/2),0x2f7a35,0,0,0),natureMat,pads);
+  place(blob(.3,0x55585c,0,.05,0),natureMat,stones);
+}
+// mist drifting over the water
+const mists=Array.from({length:26},(_,i)=>{ const p=riverPts[Math.floor(i/26*RIVER_N)];
+  const s=new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex,color:areaAt(p.x,p.z)===AREAS.swamp?0x8a6ac0:0xd8c4c8,transparent:true,opacity:0,depthWrite:false}));
+  s.position.set(p.x,p.y+.5,p.z); s.scale.set(13,2.2,1); scene.add(s); return s; });
+// photograph the world from over the water, so it has something true to reflect
+let probes=null;
+function takeProbes(){
+  const spots=[45,135,225,315].map(d=>new THREE.Vector3(Math.cos(d*Math.PI/180)*52,1.2,Math.sin(d*Math.PI/180)*52))
+    .concat([[96,0],[0,-83],[-96,0],[0,96]].map(([x,z])=>new THREE.Vector3(x,-7,z)));
+  const hide=[...waters,...mists,camera,rig,...enemies.map(e=>e.mesh)], was=hide.map(o=>o.visible); hide.forEach(o=>o.visible=false);
+  probes=spots.map(pos=>{ const rt=new THREE.WebGLCubeRenderTarget(192,{type:THREE.HalfFloatType}), cam=new THREE.CubeCamera(.5,450,rt); cam.position.copy(pos); scene.add(cam); cam.update(renderer,scene); scene.remove(cam); return {pos,tex:rt.texture}; });
+  hide.forEach((o,i)=>o.visible=was[i]); waterMat.uniforms.uReady.value=1;
+}
+
+// ---------- Boats: ring the dock bell behind your hut, then ride the river ----------
+function boatModel(){
+  const l=[], hull=(y,w,len,color)=>{ const g=new THREE.SphereGeometry(1,28,10,0,Math.PI*2,Math.PI/2,Math.PI/2); g.scale(w,y,len); return piece(g,color,0,.42,0); };
+  l.push(hull(.62,.95,2.1,0x6b4423));
+  for(const [r,y] of [[1,.43],[.98,.28]]) l.push(piece(new THREE.TorusGeometry(1,.045,6,44).rotateX(Math.PI/2).scale(.95*r,1,2.1*r),0x3f2a18,0,y,0));
+  for(let i=-4;i<=4;i++) l.push(piece(B(.16,.04,3.2-Math.abs(i)*.22),i%2?0x8a6238:0x7a5232,i*.17,.02,0));
+  for(const z of [-1.15,.85]) l.push(piece(B(1.55,.08,.34),0x8a6238,0,.34,z));
+  l.push(piece(C(.035,.045,1.2,8),0x3f2a18,0,.9,-1.95), piece(new THREE.TorusGeometry(.14,.035,6,16,4.7),0x3f2a18,0,1.55,-1.95));
+  const g=new THREE.Group(); g.add(new THREE.Mesh(mergeGeometries(l),boatMat));
+  const lamp=new THREE.Mesh(new THREE.SphereGeometry(.09,12,8),new THREE.MeshBasicMaterial({color:0xffd27a})); lamp.position.set(0,1.38,-1.95); g.add(lamp);
+  const glow=new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex,color:0xffb050,transparent:true,opacity:.6,depthWrite:false,blending:THREE.AdditiveBlending})); glow.position.copy(lamp.position); glow.scale.setScalar(.9); g.add(glow);
+  return g;
+}
+const boatMat=textured(new THREE.MeshLambertMaterial({vertexColors:true,side:THREE.DoubleSide}),{mode:'auto',scale:1.3,bump:.03,local:true});
+const boat=boatModel(); boat.visible=false; scene.add(boat);
+let boatS=0, boatV=0, boatSide=0;
+const DOCKS=HUTS.map(h=>{ // a little jetty on the bank behind each hut
+  let best=0, d=1e9; riverPts.forEach((p,i)=>{ const k=Math.hypot(p.x-h.x,p.z-h.z); if(k<d){d=k;best=i;} });
+  const p=riverPts[best], a=Math.atan2(p.z,p.x), c=Math.cos(a), s=Math.sin(a), l=[], R=Math.hypot(p.x,p.z);
+  for(let i=0;i<6;i++){ const r=R-5.3+i*.42, x=c*r-s*1.2, z=s*r+c*1.2; l.push(piece(B(.4,.1,1.7).rotateY(-a),i%2?0x7a5232:0x6a4529,x,Math.max(heightAt(x,z),p.y+.3)+.05,z)); }
+  const bx=c*(R-4.9)-s*.2, bz=s*(R-4.9)+c*.2, by=heightAt(bx,bz);
+  l.push(piece(C(.07,.09,1.5,10),0x4a3120,bx,by+.75,bz), piece(new THREE.LatheGeometry([[0,.2],[.08,.18],[.11,.05],[.17,-.04]].map(v=>new THREE.Vector2(...v)),16),0xd9a520,bx,by+1.45,bz));
+  scene.add(new THREE.Mesh(mergeGeometries(l),natureMat));
+  const sign=label('BOAT DOCK','touch bell + trigger',1.1); sign.position.set(bx,by+2,bz); sign.rotation.y=Math.atan2(-c,-s); scene.add(sign);
+  return {i:best,bell:new THREE.Vector3(bx,by+1.45,bz)};
+});
+function placeBoat(){
+  const i=Math.floor(boatS)%RIVER_N, f=boatS-Math.floor(boatS), a=riverPts[i], b=riverPts[(i+1)%RIVER_N], tx=b.x-a.x, tz=b.z-a.z, len=Math.hypot(tx,tz), t=performance.now()/1000;
+  const y=a.y+(b.y-a.y)*f, far=riverPts[(i+3)%RIVER_N];
+  boat.position.set(a.x+tx*f-tz/len*boatSide,y-.12+Math.sin(t*1.7)*.035,a.z+tz*f+tx/len*boatSide);
+  boat.rotation.set(Math.atan2(far.y-a.y,3),Math.atan2(-tx,-tz),Math.sin(t*1.1)*.018,'YXZ');
+  return {tx:tx/len,tz:tz/len};
+}
+function tryDock(tip){
+  const d=DOCKS.find(d=>d.bell.distanceTo(tip)<.7); if(!d) return false;
+  boatS=d.i; boatSide=-2; boatV=0; boat.visible=true; placeBoat(); sfx.level(); say('Your boat is here! Grip next to it to hop in'); return true;
+}
+function leaveBoat(){
+  if(!boatOn) return; boatOn=false;
+  // step out onto the bank on the side you're looking at
+  const look=camera.getWorldDirection(new THREE.Vector3()), t=placeBoat(), side=look.x*-t.tz+look.z*t.tx>0?1:-1, p=riverPts[Math.floor(boatS)%RIVER_N];
+  const x=p.x-t.tz*side*5.6, z=p.z+t.tx*side*5.6, h=headXZ(); rig.position.x+=x-h[0]; rig.position.z+=z-h[1]; rig.position.y=heightAt(x,z); boatSide=side*2; say('You hopped out. The boat stays here');
+}
+function boatGrip(h){
+  if(boatOn){ leaveBoat(); return true; }
+  if(!boat.visible || flying2 || seatOn) return false;
+  const p=h.c.getWorldPosition(new THREE.Vector3()), at=headXZ();
+  if(Math.hypot(at[0]-boat.position.x,at[1]-boat.position.z)>3.5 && p.distanceTo(boat.position)>2.5) return false;
+  boatOn=true; boatV=0; boatSide=0; vel.set(0,0,0); sfx.level(); say('Left stick to sail where you look, or paddle with your hands. Grip to get out'); return true;
+}
+const paddle={};
+let heading=0; // picked when you start pushing, so bends can't flip you around
+function updateBoat(dt){
+  if(!boat.visible) return;
+  if(flying2 || seatOn) boatOn=false;
+  const t=placeBoat();
+  if(!boatOn){ boatV=0; return; }
+  const look=camera.getWorldDirection(new THREE.Vector3()), facing=look.x*t.tx+look.z*t.tz>=0?1:-1;
+  const lp=hands.left?.source.gamepad, push=-(lp?.axes[3]||0);
+  if(Math.abs(push)>.15){ if(!heading) heading=facing; boatV+=(push*heading*(flashTime>0?18:9)-boatV)*Math.min(1,dt*1.2); } else { heading=0; boatV*=Math.exp(-.5*dt); }
+  for(const [side,h] of Object.entries(hands)){ // sweep a hand back through the water to paddle
+    const now=h.c.getWorldPosition(new THREE.Vector3()).sub(rig.position);
+    if(paddle[side] && h.c.position.y<1){ const d=now.clone().sub(paddle[side]); boatV=Math.max(-14,Math.min(14,boatV-(d.x*t.tx+d.z*t.tz)*3.5)); if(d.length()>.03 && Math.random()<.3) puff(new THREE.Vector3(boat.position.x+t.tz*(side==='left'?1.1:-1.1)*facing,boat.position.y+.2,boat.position.z-t.tx*(side==='left'?1.1:-1.1)*facing),new THREE.Vector3(0,.8,0),.5,[0xcfe8ff],.3,1,false); }
+    paddle[side]=now;
+  }
+  boatSide+=((lp?.axes[2]||0)*facing*1.6-boatSide)*Math.min(1,dt*1.5);
+  boatS=((boatS+boatV*dt)%RIVER_N+RIVER_N)%RIVER_N; placeBoat();
+  const h=headXZ(); rig.position.x+=boat.position.x-h[0]; rig.position.z+=boat.position.z-h[1]; rig.position.y=boat.position.y-.02;
+}
+function updateWater(){
+  if(!probes) takeProbes();
+  const u=waterMat.uniforms, byDist=probes.map(p=>({p,d:p.pos.distanceTo(eyeAt)+.001})).sort((a,b)=>a.d-b.d), [a,b]=byDist;
+  u.uEnvA.value=a.p.tex; u.uPosA.value.copy(a.p.pos); u.uEnvB.value=b.p.tex; u.uPosB.value.copy(b.p.pos);
+  u.uMix.value=.5*Math.pow(a.d/b.d,3);
+  const t=performance.now()/1000;
+  mists.forEach((s,i)=>{ const d=s.position.distanceTo(eyeAt); s.material.opacity=Math.max(0,.17+Math.sin(t*.4+i*1.7)*.06)*ease((d-7)/10)*(1-ease((d-45)/20)); s.visible=s.material.opacity>.01; });
+}
 // ---------- Graphics: baked shadows, sun glow, drifting particles, smart sharpness ----------
 { const spots=props.filter(p=>p.shade), geo=new THREE.PlaneGeometry(2,2).rotateX(-Math.PI/2);
   const m=new THREE.InstancedMesh(geo,new THREE.MeshBasicMaterial({map:glowTex,color:0x000000,transparent:true,opacity:.62,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2}),spots.length);
@@ -2365,6 +2625,19 @@ placeStand(); refreshStand();
 { const glow=(size,color,opacity)=>{ const s=new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex,color,opacity,transparent:true,depthWrite:false,fog:false,blending:THREE.AdditiveBlending}));
     s.position.set(30,9,10).normalize().multiplyScalar(370); s.scale.setScalar(size); scene.add(s); };
   glow(190,0xff8a4a,.55); glow(48,0xfff0c8,1); }
+for(const [x,y,z,parent] of lamps){ const s=new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex,color:0xffa040,transparent:true,opacity:.55,depthWrite:false,blending:THREE.AdditiveBlending})); s.position.set(x,y+.05,z); s.scale.setScalar(1.7); parent.add(s); }
+// lens glare when you look toward the sun
+const flares=[[0,.9,.5,0xffd9a0],[0,.22,.9,0xffffff],[.35,.07,.22,0x80a0ff],[.55,.13,.14,0xff9060],[.8,.05,.25,0x90ffd0],[1.25,.2,.1,0xb080ff]].map(([at,size,power,color])=>{
+  const s=new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex,color,transparent:true,opacity:0,depthWrite:false,depthTest:false,fog:false,blending:THREE.AdditiveBlending})); s.renderOrder=8; scene.add(s); return {s,at,size,power}; });
+let glare=0;
+function updateFlare(dt){
+  const look=camera.getWorldDirection(new THREE.Vector3()), facing=look.dot(SUN_DIR);
+  let clear=1; for(let d=4;d<240;d+=d*.22) if(eyeAt.y+SUN_DIR.y*d<heightAt(eyeAt.x+SUN_DIR.x*d,eyeAt.z+SUN_DIR.z*d)){ clear=0; break; }
+  glare+=(clear*ease((facing-.6)/.4)-glare)*Math.min(1,dt*6);
+  const sun=eyeAt.clone().addScaledVector(SUN_DIR,10), mid=eyeAt.clone().addScaledVector(look,10*facing);
+  for(const f of flares){ f.s.position.lerpVectors(sun,mid,f.at); f.s.scale.setScalar(f.size*10*.55); f.s.material.opacity=f.power*glare*(f.at===0&&f.size>.5?.45:.6); f.s.visible=glare>.01; }
+  renderer.toneMappingExposure=1.22+glare*.18;
+}
 const AIR_STYLE={Forest:[0xd8ff7a,.15,0],Desert:[0xffdca0,.08,.1],'Frost Peaks':[0xffffff,.13,-.9],'Lava Lands':[0xff7a20,.14,.8],'Shadow Swamp':[0xb070ff,.17,.15]};
 const motes=new THREE.Points(new THREE.BufferGeometry(),new THREE.PointsMaterial({map:glowTex,size:.15,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));
 { const a=new Float32Array(220*3); for(let i=0;i<a.length;i++) a[i]=(Math.random()-.5)*26; motes.geometry.setAttribute('position',new THREE.BufferAttribute(a,3)); }
@@ -2373,6 +2646,7 @@ const eyeAt=new THREE.Vector3(); let frames=0, frameStart=performance.now(), fov
 function updateGfx(dt){
   windTime.value=performance.now()/1000;
   camera.getWorldPosition(eyeAt);
+  updateWater(); updateFlare(dt);
   const [color,size,fall]=AIR_STYLE[areaAt(eyeAt.x,eyeAt.z).name], p=motes.geometry.attributes.position, t=windTime.value;
   motes.material.color.setHex(color); motes.material.size=size;
   const wrap=(v,mid,w)=>mid+((((v-mid+w/2)%w)+w)%w)-w/2;
@@ -2389,7 +2663,7 @@ renderer.xr.addEventListener('sessionstart',()=>{
   if(s.supportedFrameRates && [...s.supportedFrameRates].includes(72)) s.updateTargetFrameRate(72).catch(()=>{}); // smooth and easy on the battery
 });
 renderer.xr.addEventListener('sessionstart',()=>{ spawnAtHut(); returnEggs(); placeStand(); });
-reshape(); myLook(); showTrade();
+reshape(); myLook(); showTrade(); takeProbes();
 renderer.setAnimationLoop(()=>{
   const dt=Math.min(clock.getDelta(),.05);
   if(!renderer.xr.isPresenting) return; // VR only
@@ -2411,7 +2685,7 @@ renderer.setAnimationLoop(()=>{
     const pad=h.source.gamepad; if(!pad) continue;
     const trigger=pad.buttons[0]?.pressed, grip=pad.buttons[1]?.pressed;
     if(side==='right'){
-      if(trigger && !h.trigger && h.tip && tryIndex(h.tip)){} else if(!flying2 && !bowInput(trigger,h) && trigger && !h.trigger && !(h.tip && (tryShop(h.tip) || tryTree(h.tip) || tryStalls(h.tip))) && !(holding()?.type==='sword')) shoot(h.c,h.tip);
+      if(trigger && !h.trigger && h.tip && (tryIndex(h.tip) || tryDock(h.tip))){} else if(!flying2 && !bowInput(trigger,h) && trigger && !h.trigger && !(h.tip && (tryShop(h.tip) || tryTree(h.tip) || tryStalls(h.tip))) && !(holding()?.type==='sword')) shoot(h.c,h.tip);
       const a=pad.buttons[4]?.pressed; if(a&&!h.a) usePower(); h.a=a;
       const c=pad.buttons[3]?.pressed; if(c&&!h.c3) cyclePower(); h.c3=c;
     } else {
@@ -2420,7 +2694,7 @@ renderer.setAnimationLoop(()=>{
       if(!trigger) h.combo=false;
       const c=pad.buttons[3]?.pressed; if(c&&!h.c3) toggleDragon(); h.c3=c;
     }
-    if(grip&&!h.grip&&!flying2 && !grabThings(side,h)){
+    if(grip&&!h.grip&&!flying2 && !boatGrip(h) && !grabThings(side,h)){
       if(side==='left') grab(h);
       else if(equipped){ stowed=!stowed; say(stowed?'Weapon put away':'Weapon drawn'); }
     }
@@ -2437,14 +2711,14 @@ renderer.setAnimationLoop(()=>{
   // Movement: left stick moves where you look, right stick turns
   const before=headXZ();
   const lp=L?.source.gamepad, rp=R?.source.gamepad;
-  if(lp && !flying2 && !seatOn && !gorilla){
+  if(lp && !flying2 && !seatOn && !gorilla && !boatOn){
     const f=new THREE.Vector3(); camera.getWorldDirection(f); f.y=0; f.normalize();
     const side=new THREE.Vector3(-f.z,0,f.x), speed=3.5*(flashTime>0?3:1);
     rig.position.addScaledVector(f,-(lp.axes[3]||0)*speed*dt).addScaledVector(side,(lp.axes[2]||0)*speed*dt);
     const r=Math.hypot(rig.position.x,rig.position.z);
     if(r>RADIUS-2){ rig.position.x*=(RADIUS-2)/r; rig.position.z*=(RADIUS-2)/r; }
   }
-  if(!gorilla && !seatOn && !flying2) rig.position.y=heightAt(...headXZ());
+  if(!gorilla && !seatOn && !flying2 && !boatOn) rig.position.y=Math.max(heightAt(...headXZ()),deckAt(...headXZ()));
   if(rp){
     const x=rp.axes[2]||0;
     if(Math.abs(x)>.7){
@@ -2457,10 +2731,11 @@ renderer.setAnimationLoop(()=>{
   }
   gorillaMove(dt);
   updateRiders(dt);
+  updateBoat(dt);
   if(flying2) fly(dt,L,R);
   else {
     const now=headXZ();
-    if(!seatOn && blocked(...now) && !blocked(...before)){ rig.position.x-=now[0]-before[0]; rig.position.z-=now[1]-before[1]; vel.x=vel.z=0; }
+    if(!seatOn && !boatOn && blocked(...now) && !blocked(...before)){ rig.position.x-=now[0]-before[0]; rig.position.z-=now[1]-before[1]; vel.x=vel.z=0; }
   }
   // Void Flick: hand above head, moving fast
   if(R){
@@ -2530,7 +2805,7 @@ renderer.setAnimationLoop(()=>{
   sendTime-=dt;
   if(sendTime<=0){
     sendTime=.1;
-    send({type:'state',hat,coat,drag:flying2?dragonKey:null,seats:dragonSeats,dy:dragon?.rotation.y||0,air:flying2&&!grounded,ride:seatOn,pet:!flying2&&dragon?[dragonKey,dragon.position.x,dragon.position.y,dragon.position.z,dragon.rotation.y]:null,wa:wingAngles,talk:isTalking(),id:myId,y:rig.position.y,x:feet.x,z:feet.z,ry:Math.atan2(camera.getWorldDirection(new THREE.Vector3()).x,camera.getWorldDirection(new THREE.Vector3()).z),
+    send({type:'state',boat:boatOn?1:0,hat,coat,drag:flying2?dragonKey:null,seats:dragonSeats,dy:dragon?.rotation.y||0,air:flying2&&!grounded,ride:seatOn,pet:!flying2&&dragon?[dragonKey,dragon.position.x,dragon.position.y,dragon.position.z,dragon.rotation.y]:null,wa:wingAngles,talk:isTalking(),id:myId,y:rig.position.y,x:feet.x,z:feet.z,ry:Math.atan2(camera.getWorldDirection(new THREE.Vector3()).x,camera.getWorldDirection(new THREE.Vector3()).z),
       army:army.map(a=>[a.uid,a.mesh.position.x,a.mesh.position.z,a.mesh.scale.x])});
   }
   for(const id in others) if(performance.now()-others[id].seen>4000) drop(id);
